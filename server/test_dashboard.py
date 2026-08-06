@@ -1,0 +1,282 @@
+import io
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime
+from http.server import ThreadingHTTPServer
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+from PIL import Image
+
+import render_dashboard as dashboard
+import serve_dashboard as server
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+WEATHER_PAYLOAD = {
+    "current": {
+        "temperature_2m": 67.4,
+        "apparent_temperature": 66.1,
+        "weather_code": 2,
+        "wind_speed_10m": 7.6,
+        "is_day": 0,
+    },
+    "daily": {
+        "temperature_2m_max": [75.2],
+        "temperature_2m_min": [51.4],
+        "precipitation_probability_max": [20],
+    },
+}
+
+
+def reset_weather_cache():
+    dashboard._weather_cache.clear()
+    dashboard._weather_cache.update(
+        {"data": None, "fetched_at": 0.0, "last_attempt": 0.0, "error": None}
+    )
+
+
+def render_fixture():
+    containers = [
+        {"name": f"service-{index:02d}", "status": "running" if index != 7 else "exited"}
+        for index in range(27)
+    ]
+    gib = 1024 ** 3
+    stats = {
+        "hostname": "Demo Linux host",
+        "cpu": 6.0,
+        "mem": 27.0,
+        "mem_used": 4.3 * gib,
+        "mem_total": 15.5 * gib,
+        "temperature": 56,
+        "temperature_unit": "C",
+        "swap": 12.0,
+        "load": 1.4,
+        "uptime": "10 days, 6:13:34",
+        "disks": [
+            {"mnt_point": "/", "percent": 25, "used": 128 * gib, "size": 512 * gib},
+            {"mnt_point": "/mnt/media", "percent": 50, "used": 1_000 * gib, "size": 2_000 * gib},
+        ],
+        "containers": containers,
+        "error": None,
+    }
+    weather = {
+        "location": "Example City",
+        "temperature": 72,
+        "apparent_temperature": 70,
+        "weather_code": 0,
+        "condition": "Clear",
+        "is_day": True,
+        "wind_speed": 5,
+        "high": 78,
+        "low": 55,
+        "precip_probability": 0,
+        "stale": False,
+        "error": None,
+    }
+    now = datetime(2026, 1, 15, 18, 49, 33, tzinfo=ZoneInfo("UTC"))
+    return stats, weather, now
+
+
+class WeatherTests(unittest.TestCase):
+    def setUp(self):
+        reset_weather_cache()
+        self.weather_enabled = mock.patch.object(dashboard, "WEATHER_ENABLED", True)
+        self.weather_enabled.start()
+
+    def tearDown(self):
+        self.weather_enabled.stop()
+
+    @mock.patch("render_dashboard.requests.get")
+    def test_weather_is_parsed_and_cached(self, get):
+        get.return_value = FakeResponse(WEATHER_PAYLOAD)
+        with mock.patch("render_dashboard.time.monotonic", side_effect=[100.0, 101.0]):
+            first = dashboard.collect_weather()
+            second = dashboard.collect_weather()
+
+        self.assertEqual(first["condition"], "Partly cloudy")
+        self.assertEqual(first["high"], 75.2)
+        self.assertFalse(first["is_day"])
+        self.assertFalse(first["stale"])
+        self.assertFalse(second["stale"])
+        get.assert_called_once()
+
+    @mock.patch("render_dashboard.requests.get", side_effect=RuntimeError("offline"))
+    def test_failure_retains_last_good_weather(self, _get):
+        dashboard._weather_cache.update(
+            {
+                "data": {"location": "Example City", "temperature": 64, "weather_code": 0},
+                "fetched_at": 100.0,
+                "last_attempt": 0.0,
+                "error": None,
+            }
+        )
+        with mock.patch("render_dashboard.time.monotonic", return_value=1000.0):
+            result = dashboard.collect_weather()
+
+        self.assertTrue(result["stale"])
+        self.assertEqual(result["temperature"], 64)
+        self.assertIn("offline", result["error"])
+
+    def test_disabled_weather_does_not_make_a_request(self):
+        with mock.patch.object(dashboard, "WEATHER_ENABLED", False), mock.patch(
+            "render_dashboard.requests.get"
+        ) as get:
+            result = dashboard.collect_weather()
+
+        self.assertTrue(result["disabled"])
+        get.assert_not_called()
+
+    def test_weather_icon_mappings(self):
+        self.assertEqual(dashboard.weather_icon_name(0, True), "sun")
+        self.assertEqual(dashboard.weather_icon_name(0, False), "moon")
+        self.assertEqual(dashboard.weather_icon_name(63), "cloud-rain")
+        self.assertEqual(dashboard.weather_icon_name(75), "cloud-snow")
+        self.assertEqual(dashboard.weather_icon_name(95), "cloud-lightning")
+
+
+class StatsTests(unittest.TestCase):
+    def test_collects_metrics_and_sorts_containers(self):
+        responses = {
+            "/quicklook": {"cpu": 6, "mem": 27, "swap": 12, "load": 1.4},
+            "/system": {"hr_name": "Demo Linux host"},
+            "/uptime": "10 days, 6:13:34",
+            "/mem": {"percent": 27.4, "used": 4 * 1024**3, "total": 16 * 1024**3},
+            "/sensors": [
+                {"label": "Core 0", "unit": "C", "value": 55},
+                {"label": "Package id 0", "unit": "C", "value": 56},
+            ],
+            "/fs": [
+                {"device_name": "/dev/a", "mnt_point": "/", "percent": 25},
+                {"device_name": "/dev/b", "mnt_point": "/mnt/media", "percent": 50},
+            ],
+            "/containers": [
+                {"name": "zeta", "status": "running"},
+                {"name": "alpha", "status": "exited"},
+            ],
+        }
+        with mock.patch("render_dashboard.safe_get", side_effect=lambda path: responses[path]):
+            stats = dashboard.collect_stats()
+
+        self.assertEqual(stats["mem"], 27.4)
+        self.assertEqual(stats["temperature"], 56)
+        self.assertEqual([item["name"] for item in stats["containers"]], ["alpha", "zeta"])
+        self.assertEqual(
+            [dashboard.disk_label(item["mnt_point"]) for item in stats["disks"]],
+            ["SYSTEM", "MEDIA"],
+        )
+
+    def test_partial_glances_failure_keeps_available_metrics(self):
+        def fetch(path):
+            if path == "/quicklook":
+                return {"cpu": 8, "mem": 20, "swap": 0, "load": 0.5}
+            raise RuntimeError("unavailable")
+
+        with mock.patch("render_dashboard.safe_get", side_effect=fetch):
+            stats = dashboard.collect_stats()
+
+        self.assertEqual(stats["cpu"], 8)
+        self.assertIn("unavailable", stats["error"])
+
+    def test_formatters_use_consistent_units(self):
+        gib = 1024 ** 3
+        self.assertEqual(dashboard.format_memory(4.3 * gib, 15.5 * gib, 27.6), "4.3 / 15.5 GB (28%)")
+        self.assertEqual(
+            dashboard.format_disk_capacity({"used": 1_296 * gib, "size": 1_968 * gib}),
+            "672 GiB Free (1296/1968 GiB)",
+        )
+        self.assertEqual(dashboard.format_temperature(56, "C"), "56\N{DEGREE SIGN}C")
+
+
+class RenderTests(unittest.TestCase):
+    def test_all_orientations_are_grayscale_and_correctly_sized(self):
+        stats, weather, now = render_fixture()
+        portrait = dashboard.render(stats, now, weather)
+        landscape = dashboard.render_landscape(stats, now, weather)
+        kindle = dashboard.render_landscape_for_kindle(stats, now, weather)
+
+        self.assertEqual((portrait.size, portrait.mode), ((758, 1024), "L"))
+        self.assertEqual((landscape.size, landscape.mode), ((1024, 758), "L"))
+        self.assertEqual((kindle.size, kindle.mode), ((758, 1024), "L"))
+        self.assertEqual(kindle, landscape.rotate(-90, expand=True))
+
+    def test_preview_pages_reference_exact_image_routes(self):
+        portrait = server.PREVIEW_HTML.decode()
+        landscape = server.LANDSCAPE_PREVIEW_HTML.decode()
+        self.assertIn("/dash.png?preview=", portrait)
+        self.assertIn("758 x 1024", portrait)
+        self.assertIn("/dash-landscape.png?preview=", landscape)
+        self.assertIn("1024 x 758", landscape)
+
+
+class HttpTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.DashboardHandler)
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base_url = f"http://127.0.0.1:{cls.httpd.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=2)
+
+    def fetch(self, path):
+        with urllib.request.urlopen(self.base_url + path, timeout=2) as response:
+            return response.status, response.headers, response.read()
+
+    def test_metadata_routes(self):
+        status, headers, body = self.fetch("/healthz")
+        self.assertEqual((status, body), (200, b"ok\n"))
+        self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+
+        status, _, body = self.fetch("/time")
+        self.assertEqual(status, 200)
+        self.assertTrue(body.strip().isdigit())
+
+    def test_image_routes(self):
+        stats, weather, now = render_fixture()
+        images = {
+            "portrait": dashboard.render(stats, now, weather),
+            "landscape": dashboard.render_landscape(stats, now, weather),
+            "landscape-kindle": dashboard.render_landscape_for_kindle(stats, now, weather),
+        }
+
+        def fake_render(orientation):
+            output = io.BytesIO()
+            images[orientation].save(output, "PNG")
+            return output.getvalue(), now
+
+        with mock.patch("serve_dashboard.render_for_request", side_effect=fake_render):
+            for path, size in (
+                ("/dash.png", (758, 1024)),
+                ("/dash-landscape.png", (1024, 758)),
+                ("/dash-landscape-kindle.png", (758, 1024)),
+            ):
+                status, headers, body = self.fetch(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["Content-Type"], "image/png")
+                self.assertEqual(Image.open(io.BytesIO(body)).size, size)
+
+    def test_unknown_route_is_404(self):
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.fetch("/missing")
+        self.assertEqual(error.exception.code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

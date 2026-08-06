@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<extension>
+	<information>
+		<name>Homelab Dashboard</name>
+		<version>2.0</version>
+		<author>ZEUSGMJ</author>
+		<id>kindle-dashboard</id>
+	</information>
+	<menus>
+		<menu type="json" dynamic="true">menu.json</menu>
+	</menus>
+</extension>

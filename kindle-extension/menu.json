@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "name": "Homelab Dashboard",
+      "priority": -998,
+      "items": [
+        {
+          "name": "Start Dashboard (Portrait)",
+          "action": "./bin/start_dashboard.sh portrait",
+          "priority": -998,
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Starting portrait dashboard..."
+        },
+        {
+          "name": "Start Dashboard (Landscape - power right)",
+          "action": "./bin/start_dashboard.sh landscape",
+          "priority": -997,
+          "exitmenu": true,
+          "refresh": false,
+          "status": false,
+          "internal": "status Starting landscape dashboard..."
+        }
+      ]
+    }
+  ]
+}

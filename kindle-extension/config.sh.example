@@ -1,0 +1,4 @@
+#!/bin/sh
+
+DASHBOARD_BASE_URL="http://192.0.2.10:8070"
+FULL_REFRESH_EVERY=5

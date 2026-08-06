@@ -1,0 +1,37 @@
+name: kindle-homelab-dashboard
+
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: kindle-homelab-dashboard
+    restart: unless-stopped
+    ports:
+      - "${LISTEN_ADDRESS:-0.0.0.0}:${PORT:-8070}:8070"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DASHBOARD_TITLE: "${DASHBOARD_TITLE:-HOMELAB}"
+      GLANCES_URL: "${GLANCES_URL:-http://host.docker.internal:61208/api/4}"
+      DISPLAY_TZ: "${DISPLAY_TZ:-UTC}"
+      SYSTEM_DISK_LABEL: "${SYSTEM_DISK_LABEL:-SYSTEM}"
+      SYSTEM_DISK_MOUNT: "${SYSTEM_DISK_MOUNT:-/}"
+      MEDIA_DISK_LABEL: "${MEDIA_DISK_LABEL:-MEDIA}"
+      MEDIA_DISK_MOUNT: "${MEDIA_DISK_MOUNT:-/mnt/media}"
+      WEATHER_ENABLED: "${WEATHER_ENABLED:-false}"
+      WEATHER_LOCATION: "${WEATHER_LOCATION:-YOUR LOCATION}"
+      WEATHER_LAT: "${WEATHER_LAT:-0}"
+      WEATHER_LON: "${WEATHER_LON:-0}"
+      WEATHER_TEMP_UNIT: "${WEATHER_TEMP_UNIT:-fahrenheit}"
+      WEATHER_WIND_UNIT: "${WEATHER_WIND_UNIT:-mph}"
+      WEATHER_CACHE_SECONDS: "${WEATHER_CACHE_SECONDS:-600}"
+      WEATHER_RETRY_SECONDS: "${WEATHER_RETRY_SECONDS:-60}"
+      RENDER_CACHE_SECONDS: "${RENDER_CACHE_SECONDS:-2}"
+      RENDER_CONCURRENCY: "${RENDER_CONCURRENCY:-2}"
+      DEBUG: "${DEBUG:-false}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
