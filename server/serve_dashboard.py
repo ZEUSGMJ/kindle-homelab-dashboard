@@ -7,8 +7,7 @@ from urllib.parse import urlsplit
 
 from render_dashboard import render_png
 
-
-HOST = os.environ.get("LISTEN_HOST", "0.0.0.0")
+HOST = os.environ.get("LISTEN_ADDRESS", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8070"))
 RENDER_CACHE_SECONDS = max(0.0, float(os.environ.get("RENDER_CACHE_SECONDS", "2")))
 RENDER_CONCURRENCY = max(1, int(os.environ.get("RENDER_CONCURRENCY", "2")))
@@ -182,6 +181,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_HEAD(self) -> None:
+        path = urlsplit(self.path).path
+        if path in IMAGE_ROUTES:
+            cached = _render_cache.get(IMAGE_ROUTES[path])
+            if cached:
+                self._send_bytes(
+                    200,
+                    "image/png",
+                    cached[1],
+                    X_Dashboard_Rendered_At=cached[2].isoformat(),
+                )
+            else:
+                self._send_bytes(200, "image/png", b"")
+            return
         self.do_GET()
 
     def do_GET(self) -> None:

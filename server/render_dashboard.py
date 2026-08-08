@@ -120,7 +120,7 @@ def font_mono(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default(size=size)
 
 
-def safe_get(path: str) -> Any:
+def glances_get(path: str) -> Any:
     url = f"{GLANCES_URL}{path}"
     if DEBUG:
         print(f"[DEBUG] GET {url}", flush=True)
@@ -131,7 +131,7 @@ def safe_get(path: str) -> Any:
 
 def disk_label(mount_point: str) -> Optional[str]:
     normalized = (mount_point or "").rstrip("/") or "/"
-    for label, configured_mount in sorted(DISK_CONFIG, key=lambda item: len(item[1]), reverse=True):
+    for label, configured_mount in DISK_CONFIG:
         configured = configured_mount.rstrip("/") or "/"
         if normalized == configured:
             return label
@@ -159,7 +159,7 @@ def collect_stats() -> dict:
     responses: dict[str, Any] = {}
     errors: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=len(paths), thread_name_prefix="glances") as pool:
-        futures = {pool.submit(safe_get, path): path for path in paths}
+        futures = {pool.submit(glances_get, path): path for path in paths}
         for future in as_completed(futures):
             path = futures[future]
             try:
@@ -196,13 +196,8 @@ def collect_stats() -> dict:
 
     try:
         filesystems = responses.get("/fs") or []
-        seen_devices: set = set()
         by_label: dict = {}
         for entry in filesystems:
-            device = entry.get("device_name")
-            if not device or device in seen_devices:
-                continue
-            seen_devices.add(device)
             label = disk_label(entry.get("mnt_point", ""))
             if label:
                 by_label.setdefault(label, entry)
@@ -296,6 +291,11 @@ def _first(values: Any) -> Any:
     return values[0] if isinstance(values, list) and values else None
 
 
+def _weather_code(source: dict, key: str = "weather_code") -> int:
+    value = source.get(key)
+    return int(value) if value is not None else -1
+
+
 def collect_weather() -> dict:
     """Return cached weather without allowing external failures to break rendering."""
     if not WEATHER_ENABLED:
@@ -344,14 +344,14 @@ def collect_weather() -> dict:
         payload = response.json()
         current = payload.get("current") or {}
         daily = payload.get("daily") or {}
-        code = int(current.get("weather_code", -1))
+        code = _weather_code(current)
         weather = {
             "location": WEATHER_LOCATION,
             "temperature": current.get("temperature_2m"),
             "apparent_temperature": current.get("apparent_temperature"),
             "weather_code": code,
             "condition": weather_condition(code),
-            "is_day": bool(current.get("is_day", 1)),
+            "is_day": current.get("is_day") != 0,
             "wind_speed": current.get("wind_speed_10m"),
             "high": _first(daily.get("temperature_2m_max")),
             "low": _first(daily.get("temperature_2m_min")),
@@ -468,9 +468,9 @@ def format_weather_value(value: Any, suffix: str = "") -> str:
 
 def format_memory(used: Any, total: Any, percent: Any = None) -> str:
     if used is None or total is None:
-        return "-- / -- GB"
+        return "-- / -- GiB"
     gib = 1024 ** 3
-    detail = f"{float(used) / gib:.1f} / {float(total) / gib:.1f} GB"
+    detail = f"{float(used) / gib:.1f} / {float(total) / gib:.1f} GiB"
     if percent is not None:
         detail += f" ({float(percent):.0f}%)"
     return detail
@@ -531,7 +531,7 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
     date_label = now.strftime("%a, %b %d").upper().replace(" 0", " ")
     draw.text((WIDTH - MARGIN - time_width - 18, 24), date_label, font=f_date, fill=BLACK, anchor="ra")
     hostname = stats.get("hostname") or "unknown host"
-    draw.text((MARGIN, 78), hostname, font=f_header, fill=BLACK)
+    draw.text((MARGIN, 78), fit_text(draw, hostname, f_header, WIDTH - 2 * MARGIN), font=f_header, fill=BLACK)
     draw_rule(draw, HEADER_RULE_Y)
 
     metric_width = (WIDTH - 2 * MARGIN) / 5
@@ -621,8 +621,8 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
         draw.text((x, y - 1), f"+{hidden} more...", font=f_container, fill=DARK)
     draw_rule(draw, CONTAINER_RULE_Y)
 
-    code = int(weather.get("weather_code", -1))
-    is_day = bool(weather.get("is_day", True))
+    code = _weather_code(weather)
+    is_day = weather.get("is_day") != 0
     condition_icon = weather_icon_name(code, is_day)
     draw_icon(image, condition_icon, MARGIN, WEATHER_TOP_Y + 4, 48)
     weather_x = MARGIN + 62
@@ -634,9 +634,11 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
     else:
         condition = weather.get("condition") or "Unknown"
         stale = "  STALE" if weather.get("stale") else ""
+        temperature = format_weather_value(weather.get("temperature"), WEATHER_TEMP_SUFFIX)
+        title_width = WIDTH - MARGIN - text_width(draw, temperature, f_temperature) - 20 - weather_x
         draw.text(
             (weather_x, WEATHER_TOP_Y + 5),
-            f"{location}  {condition}{stale}",
+            fit_text(draw, f"{location}  {condition}{stale}", f_weather_title, title_width),
             font=f_weather_title,
             fill=BLACK,
         )
@@ -653,7 +655,6 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
                 image, draw, cursor, detail_y, icon_name, label, f_weather_detail, 15, 5, DARK
             ) + 13
 
-        temperature = format_weather_value(weather.get("temperature"), WEATHER_TEMP_SUFFIX)
         draw.text((WIDTH - MARGIN, WEATHER_TOP_Y), temperature, font=f_temperature, fill=BLACK, anchor="ra")
         high = format_weather_value(weather.get("high"), DEGREE)
         low = format_weather_value(weather.get("low"), DEGREE)
@@ -801,10 +802,9 @@ def render_landscape(
         draw.rectangle([x, y, x + column_width, y + row_height], fill=WHITE)
         draw.text((x, y - 1), f"+{hidden} more...", font=f_container, fill=DARK)
 
-    # Weather at the top of the rail.
     location = (weather.get("location") or WEATHER_LOCATION).upper()
-    code = int(weather.get("weather_code", -1))
-    is_day = bool(weather.get("is_day", True))
+    code = _weather_code(weather)
+    is_day = weather.get("is_day") != 0
     draw_icon(image, weather_icon_name(code, is_day), rail_x, section_y + 1, 42)
     weather_text_x = rail_x + 54
     draw.text(
@@ -888,8 +888,12 @@ def render_png(
     orientation: str = "portrait",
 ) -> tuple[bytes, datetime]:
     rendered_at = now or datetime.now(DISPLAY_TZ)
-    stats = collect_stats()
-    weather = collect_weather()
+    # Fetch stats and weather concurrently so their timeouts overlap instead of adding up; the Kindle's own download timeout is only 10 seconds.
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="collect") as pool:
+        stats_future = pool.submit(collect_stats)
+        weather_future = pool.submit(collect_weather)
+        stats = stats_future.result()
+        weather = weather_future.result()
     if DEBUG:
         print(f"[DEBUG] stats: {json.dumps(stats, default=str)}", flush=True)
         print(f"[DEBUG] weather: {json.dumps(weather, default=str)}", flush=True)

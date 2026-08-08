@@ -139,6 +139,22 @@ class WeatherTests(unittest.TestCase):
         self.assertTrue(result["disabled"])
         get.assert_not_called()
 
+    @mock.patch("render_dashboard.requests.get")
+    def test_null_weather_fields_keep_the_payload(self, get):
+        payload = {
+            "current": {**WEATHER_PAYLOAD["current"], "weather_code": None, "is_day": None},
+            "daily": WEATHER_PAYLOAD["daily"],
+        }
+        get.return_value = FakeResponse(payload)
+        with mock.patch("render_dashboard.time.monotonic", return_value=100.0):
+            result = dashboard.collect_weather()
+
+        self.assertEqual(result["temperature"], 67.4)
+        self.assertEqual(result["weather_code"], -1)
+        self.assertEqual(result["condition"], "Unknown")
+        self.assertTrue(result["is_day"])
+        self.assertIsNone(result["error"])
+
     def test_weather_icon_mappings(self):
         self.assertEqual(dashboard.weather_icon_name(0, True), "sun")
         self.assertEqual(dashboard.weather_icon_name(0, False), "moon")
@@ -167,7 +183,7 @@ class StatsTests(unittest.TestCase):
                 {"name": "alpha", "status": "exited"},
             ],
         }
-        with mock.patch("render_dashboard.safe_get", side_effect=lambda path: responses[path]):
+        with mock.patch("render_dashboard.glances_get", side_effect=lambda path: responses[path]):
             stats = dashboard.collect_stats()
 
         self.assertEqual(stats["mem"], 27.4)
@@ -184,15 +200,32 @@ class StatsTests(unittest.TestCase):
                 return {"cpu": 8, "mem": 20, "swap": 0, "load": 0.5}
             raise RuntimeError("unavailable")
 
-        with mock.patch("render_dashboard.safe_get", side_effect=fetch):
+        with mock.patch("render_dashboard.glances_get", side_effect=fetch):
             stats = dashboard.collect_stats()
 
         self.assertEqual(stats["cpu"], 8)
         self.assertIn("unavailable", stats["error"])
 
+    def test_mounts_sharing_a_device_both_match(self):
+        def fetch(path):
+            if path == "/fs":
+                return [
+                    {"device_name": "/dev/sda2", "mnt_point": "/", "percent": 25},
+                    {"device_name": "/dev/sda2", "mnt_point": "/mnt/media", "percent": 50},
+                ]
+            return {}
+
+        with mock.patch("render_dashboard.glances_get", side_effect=fetch):
+            stats = dashboard.collect_stats()
+
+        self.assertEqual(
+            [item["mnt_point"] for item in stats["disks"]],
+            ["/", "/mnt/media"],
+        )
+
     def test_formatters_use_consistent_units(self):
         gib = 1024 ** 3
-        self.assertEqual(dashboard.format_memory(4.3 * gib, 15.5 * gib, 27.6), "4.3 / 15.5 GB (28%)")
+        self.assertEqual(dashboard.format_memory(4.3 * gib, 15.5 * gib, 27.6), "4.3 / 15.5 GiB (28%)")
         self.assertEqual(
             dashboard.format_disk_capacity({"used": 1_296 * gib, "size": 1_968 * gib}),
             "672 GiB Free (1296/1968 GiB)",
@@ -211,6 +244,13 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((landscape.size, landscape.mode), ((1024, 758), "L"))
         self.assertEqual((kindle.size, kindle.mode), ((758, 1024), "L"))
         self.assertEqual(kindle, landscape.rotate(-90, expand=True))
+
+    def test_render_survives_null_weather_code(self):
+        stats, weather, now = render_fixture()
+        weather["weather_code"] = None
+        weather["is_day"] = None
+        dashboard.render(stats, now, weather)
+        dashboard.render_landscape(stats, now, weather)
 
     def test_preview_pages_reference_exact_image_routes(self):
         portrait = server.PREVIEW_HTML.decode()
@@ -271,6 +311,15 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(headers["Content-Type"], "image/png")
                 self.assertEqual(Image.open(io.BytesIO(body)).size, size)
+
+    def test_head_image_route_does_not_render(self):
+        with mock.patch("serve_dashboard.render_for_request") as render:
+            request = urllib.request.Request(self.base_url + "/dash.png", method="HEAD")
+            with urllib.request.urlopen(request, timeout=2) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["Content-Type"], "image/png")
+                self.assertEqual(response.read(), b"")
+        render.assert_not_called()
 
     def test_unknown_route_is_404(self):
         with self.assertRaises(urllib.error.HTTPError) as error:

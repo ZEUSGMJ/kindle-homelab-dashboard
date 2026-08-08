@@ -33,5 +33,6 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      - /app/output
     security_opt:
       - no-new-privileges:true
