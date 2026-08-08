@@ -10,7 +10,7 @@ A high-contrast homelab status dashboard rendered as grayscale PNGs for a jailbr
 - A reachable [Glances](https://nicolargo.github.io/glances/) web server using API v4
 - For the display: a jailbroken Kindle with KUAL and Wi-Fi access to the dashboard server
 
-The Kindle Paperwhite 2 (6th generation, 758×1024) is the tested device. Other KUAL-capable Kindles may work, but their framebuffer orientation, power input, and firmware services can differ.
+The Kindle Paperwhite 2 (6th generation, 758×1024) is the tested device. Other KUAL-capable Kindles may work, but their framebuffer orientation, power input, and firmware services can differ. In particular, the power-button monitor reads the 16-byte `input_event` structure of 32-bit ARM firmware; on a 64-bit device the structure is 24 bytes, that read fails, and the power button will not exit the dashboard.
 
 This project does not jailbreak the Kindle. Use the current device-specific instructions at the [Kindle Modding Wiki](https://kindlemodding.org/) before installing this extension.
 
