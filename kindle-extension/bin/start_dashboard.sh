@@ -57,7 +57,16 @@ mv "$TMP_PNG.new" "$TMP_PNG"
 
 # Detach from KUAL's process tree before the loop stops the framework.
 setsid sh "$LOOP" "$MODE" >/dev/null 2>&1 </dev/null &
-LAUNCH_PID=$!
-echo "$LAUNCH_PID" > "$PID_FILE"
-log "$MODE launch requested as pid $LAUNCH_PID"
+log "$MODE launch requested"
+
+WAITED=0
+while [ "$WAITED" -lt 10 ]; do
+    if [ -s "$PID_FILE" ]; then
+        log "$MODE dashboard running as pid $(cat "$PID_FILE" 2>/dev/null)"
+        exit 0
+    fi
+    sleep 1
+    WAITED=$((WAITED + 1))
+done
+log "start warning: dashboard loop has not written $PID_FILE after ${WAITED}s"
 exit 0
