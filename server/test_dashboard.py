@@ -93,11 +93,9 @@ def render_fixture():
 class WeatherTests(unittest.TestCase):
     def setUp(self):
         reset_weather_cache()
-        self.weather_enabled = mock.patch.object(dashboard, "WEATHER_ENABLED", True)
-        self.weather_enabled.start()
-
-    def tearDown(self):
-        self.weather_enabled.stop()
+        patcher = mock.patch.object(dashboard, "WEATHER_ENABLED", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     @mock.patch("render_dashboard.requests.get")
     def test_weather_is_parsed_and_cached(self, get):
@@ -115,6 +113,7 @@ class WeatherTests(unittest.TestCase):
 
     @mock.patch("render_dashboard.requests.get", side_effect=RuntimeError("offline"))
     def test_failure_retains_last_good_weather(self, _get):
+        self.addCleanup(reset_weather_cache)
         dashboard._weather_cache.update(
             {
                 "data": {"location": "Example City", "temperature": 64, "weather_code": 0},
@@ -259,6 +258,20 @@ class RenderTests(unittest.TestCase):
         self.assertIn("758 x 1024", portrait)
         self.assertIn("/dash-landscape.png?preview=", landscape)
         self.assertIn("1024 x 758", landscape)
+
+    def test_icons_are_vendored_and_resolve(self):
+        self.assertGreater(dashboard.icon_count(), 0, f"no icons found in {dashboard.ICON_DIR}")
+        self.assertIsNotNone(dashboard._icon_mask("cpu", 16), f"icon 'cpu' failed to load from {dashboard.ICON_DIR}")
+
+    def test_dejavu_font_is_used_when_available(self):
+        regular = dashboard.font(16)
+        fallback = dashboard.ImageFont.load_default(size=16)
+        if regular.getname() == fallback.getname():
+            self.skipTest("DejaVu fonts not available on this machine (run scripts/sync_dev_assets.py)")
+
+        bold = dashboard.font(16, bold=True)
+        self.assertEqual(regular.getname()[0], "DejaVu Sans")
+        self.assertNotEqual(regular.getname(), bold.getname())
 
 
 class HttpTests(unittest.TestCase):
