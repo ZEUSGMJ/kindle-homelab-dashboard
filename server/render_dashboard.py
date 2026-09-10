@@ -12,6 +12,11 @@ from zoneinfo import ZoneInfo
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+from dotenv_loader import load_dotenv
+load_dotenv()
+
+_SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
+
 
 def env_bool(name: str, default: bool = False) -> bool:
     return os.environ.get(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
@@ -20,7 +25,7 @@ def env_bool(name: str, default: bool = False) -> bool:
 DASHBOARD_TITLE = os.environ.get("DASHBOARD_TITLE", "HOMELAB").strip() or "HOMELAB"
 GLANCES_URL = os.environ.get("GLANCES_URL", "http://host.docker.internal:61208/api/4").rstrip("/")
 DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
-OUTPUT_DIR = os.environ.get("OUTPUT_DIR", "/app/output")
+OUTPUT_DIR = os.environ.get("OUTPUT_DIR", os.path.join(_SERVER_DIR, "output"))
 DISPLAY_TZ_NAME = os.environ.get("DISPLAY_TZ", "UTC")
 try:
     DISPLAY_TZ = ZoneInfo(DISPLAY_TZ_NAME)
@@ -65,8 +70,9 @@ MID = 145
 LIGHT = 216
 WHITE = 255
 
-FONT_DIR = "/usr/share/fonts/truetype/dejavu"
-ICON_DIR = os.environ.get("ICON_DIR", "/app/icons")
+FONT_DIR = os.environ.get("FONT_DIR", os.path.join(_SERVER_DIR, "assets", "fonts"))
+FONT_FALLBACK_DIR = "/usr/share/fonts/truetype/dejavu"
+ICON_DIR = os.environ.get("ICON_DIR", os.path.join(_SERVER_DIR, "assets", "icons"))
 
 HEADER_RULE_Y = 118
 METRIC_VALUE_Y = 144
@@ -98,10 +104,22 @@ _weather_cache: dict = {
 }
 
 
+def _font_candidates(name: str) -> tuple[str, ...]:
+    return (os.path.join(FONT_DIR, name), os.path.join(FONT_FALLBACK_DIR, name), name)
+
+
+def font_source() -> str:
+    """Report which font directory will actually be used, for diagnostics."""
+    for directory in (FONT_DIR, FONT_FALLBACK_DIR):
+        if os.path.isfile(os.path.join(directory, "DejaVuSans.ttf")):
+            return directory
+    return "Pillow default (DejaVu not found)"
+
+
 @lru_cache(maxsize=None)
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
-    for candidate in (os.path.join(FONT_DIR, name), name):
+    for candidate in _font_candidates(name):
         try:
             return ImageFont.truetype(candidate, size)
         except OSError:
@@ -112,7 +130,7 @@ def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
 @lru_cache(maxsize=None)
 def font_mono(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     name = "DejaVuSansMono-Bold.ttf" if bold else "DejaVuSansMono.ttf"
-    for candidate in (os.path.join(FONT_DIR, name), name):
+    for candidate in _font_candidates(name):
         try:
             return ImageFont.truetype(candidate, size)
         except OSError:
@@ -369,6 +387,13 @@ def collect_weather() -> dict:
         if cached:
             return {**cached, "stale": True, "age_seconds": int(age), "error": error}
         return {"location": WEATHER_LOCATION, "stale": False, "error": error}
+
+
+def icon_count() -> int:
+    try:
+        return len([f for f in os.listdir(ICON_DIR) if f.endswith(".png")])
+    except OSError:
+        return 0
 
 
 @lru_cache(maxsize=128)

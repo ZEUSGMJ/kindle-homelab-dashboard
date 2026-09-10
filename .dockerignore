@@ -8,3 +8,5 @@ __pycache__
 images
 kindle-extension
 README.md
+server/assets/fonts
+server/output

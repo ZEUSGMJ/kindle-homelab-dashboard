@@ -4,7 +4,7 @@ import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from render_dashboard import render, render_landscape
+from render_dashboard import OUTPUT_DIR, render, render_landscape
 
 
 def fixture():
@@ -50,7 +50,7 @@ def fixture():
 
 
 def main():
-    output_dir = os.environ.get("OUTPUT_DIR", "/app/output")
+    output_dir = OUTPUT_DIR
     os.makedirs(output_dir, exist_ok=True)
     stats, weather, now = fixture()
     render(stats, now, weather).save(os.path.join(output_dir, "dashboard-portrait.png"))

@@ -5,7 +5,15 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from render_dashboard import render_png
+from render_dashboard import (
+    DISPLAY_TZ_NAME,
+    GLANCES_URL,
+    ICON_DIR,
+    WEATHER_ENABLED,
+    font_source,
+    icon_count,
+    render_png,
+)
 
 HOST = os.environ.get("LISTEN_ADDRESS", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8070"))
@@ -229,7 +237,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         print(f"[http] {self.address_string()} {fmt % args}", flush=True)
 
 
+def _print_startup_banner() -> None:
+    weather = "enabled" if WEATHER_ENABLED else "disabled"
+    icons = icon_count()
+    icon_note = f"{icons} found in {ICON_DIR}" if icons else f"NONE found in {ICON_DIR} (icons will be blank)"
+    font = font_source()
+    font_note = font if font != "Pillow default (DejaVu not found)" else f"{font} (bold/mono will be wrong)"
+    print(
+        "[kindle-dashboard] config: "
+        f"glances={GLANCES_URL} tz={DISPLAY_TZ_NAME} weather={weather} "
+        f"icons={icon_note} font={font_note}",
+        flush=True,
+    )
+
+
 def main() -> None:
+    _print_startup_banner()
     server = ThreadingHTTPServer((HOST, PORT), DashboardHandler)
     print(f"[kindle-dashboard] Serving on {HOST}:{PORT}", flush=True)
     server.serve_forever()

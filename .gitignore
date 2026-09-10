@@ -4,6 +4,7 @@ __pycache__/
 *.py[cod]
 *.log
 server/output/
+server/assets/fonts/
 kindle-extension/config.sh
 .DS_Store
 Thumbs.db
