@@ -1,23 +1,30 @@
 # Kindle Homelab Dashboard
 
-A high-contrast homelab status dashboard rendered as grayscale PNGs for a jailbroken Kindle. The server reads an existing Glances REST API, optionally adds Open-Meteo weather, and serves portrait and landscape layouts. A KUAL extension fetches the appropriate image, keeps minute updates aligned with the server, and restores the Kindle interface when the power button is pressed.
+A homelab monitoring dashboard designed for jailbroken Kindle devices. The server collects system metrics from an existing Glances API, optionally includes weather data from Open-Meteo, and renders grayscale dashboard images in portrait and landscape orientations.
+
+A KUAL extension displays the dashboard, refreshes it every minute, and restores the Kindle interface when the power button is pressed.
 
 ![Landscape dashboard](images/dashboard-landscape.png)
 
-## What you need
+## Requirements
 
-- A reachable [Glances](https://nicolargo.github.io/glances/) web server using API v4
-- For the display: a jailbroken Kindle with KUAL and Wi-Fi access to the dashboard server
-- **Either** Docker Engine with Docker Compose (recommended, matches production exactly)
-  **or** Python 3.12+ for running the server directly (see [Native development](#native-development))
+- A running [Glances](https://nicolargo.github.io/glances/) web server with API v5 or v4
+- A jailbroken Kindle with KUAL installed and network access to the dashboard server
+- Docker Engine with Docker Compose (recommended), or Python 3.12+ for running the server directly
 
-The Kindle Paperwhite 2 (6th generation, 758×1024) is the tested device. Other KUAL-capable Kindles may work, but their framebuffer orientation, power input, and firmware services can differ. In particular, the power-button monitor reads the 16-byte `input_event` structure of 32-bit ARM firmware; on a 64-bit device the structure is 24 bytes, that read fails, and the power button will not exit the dashboard.
+### Device compatibility
 
-This project does not jailbreak the Kindle. Use the current device-specific instructions at the [Kindle Modding Wiki](https://kindlemodding.org/) before installing this extension.
+The dashboard has been tested on the Kindle Paperwhite 2 (6th generation, 758 × 1024).
 
-## Start the server
+Other Kindles with KUAL support may work, but framebuffer orientation, power button events, and firmware services may differ between devices.
 
-Clone or download the project, then create your local configuration:
+The power button monitor expects the 16-byte `input_event` structure used by 32-bit ARM firmware. On devices with 64-bit firmware, this structure is 24 bytes, preventing the monitor from detecting power button events correctly.
+
+This project does not jailbreak your Kindle. Refer to the [Kindle Modding Wiki](https://kindlemodding.org/) for device-specific instructions.
+
+## Getting started
+
+Clone or download the repository and create a local configuration file:
 
 ```sh
 cp .env.example .env
@@ -29,118 +36,102 @@ On PowerShell:
 Copy-Item .env.example .env
 ```
 
-At minimum, set `GLANCES_URL` in `.env`. The URL must include `/api/4`:
+Set `GLANCES_URL` in `.env` to your Glances API address. Include the API version in the URL (`/api/5` or `/api/4`).
 
 ```dotenv
-GLANCES_URL=http://192.0.2.20:61208/api/4
+GLANCES_URL=http://192.0.2.20:61208/api/5
 DISPLAY_TZ=America/Los_Angeles
 ```
 
-### Quick start (Docker)
+### Running with Docker
+
+Build and start the dashboard server:
 
 ```sh
 docker compose up -d --build
 ```
 
-Open `http://localhost:8070/preview` for portrait or `http://localhost:8070/preview/landscape` for landscape. The server starts even if Glances is unavailable and renders placeholders until metrics can be collected.
+Open either of the following URLs in a browser:
 
-Verify Glances separately if metrics remain unavailable:
+- Portrait: http://localhost:8070/preview
+- Landscape: http://localhost:8070/preview/landscape
 
-```sh
-curl http://192.0.2.20:61208/api/4/quicklook
-curl http://192.0.2.20:61208/api/4/containers
-```
+The server can start without an active connection to Glances. Unavailable metrics are displayed as placeholders until data becomes available.
 
-The containers endpoint requires Glances to have access to the Docker socket. Filesystem values depend on which host paths are visible to Glances; configure the dashboard mount points to match the `mnt_point` values returned by `/api/4/fs`.
-
-### Fast dev loop (Docker)
-
-The default `docker compose up -d --build` bakes source into the image, so every code
-change needs a full rebuild. For faster iteration, layer on the dev overlay, which
-bind-mounts `server/` into the container so a restart (not a rebuild) picks up changes:
+If metrics are missing, verify that the Glances API is accessible:
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
-# edit server/*.py, then:
-docker compose -f docker-compose.yml -f docker-compose.dev.yml restart
+curl http://192.0.2.20:61208/api/5/quicklook
+curl http://192.0.2.20:61208/api/5/containers
 ```
 
-This also turns on `DEBUG=true` and relaxes the read-only filesystem the production
-config uses. Plain `docker compose up -d --build` (no `-f` flags) still gives you the
-production-hardened config. The overlay is opt-in.
+#### Container monitoring
 
-### Native development
+Glances requires access to the Docker socket to collect container information.
 
-You can also run the server directly with Python, without Docker, which gives you
-instant edit/refresh and a real debugger:
+Stopped containers are excluded by default. To include them, add the following to `glances.conf`:
 
-```sh
-python -m venv .venv
-source .venv/Scripts/activate   # Windows Git Bash; use .venv\Scripts\Activate.ps1 on PowerShell
-pip install -r requirements.txt
-python scripts/sync_dev_assets.py   # one-time: extracts DejaVu fonts from the built image
-python server/serve_dashboard.py
+```ini
+[containers]
+all=True
 ```
 
-Notes:
-- **Build the Docker image at least once first** (`docker compose build`), since
-  `sync_dev_assets.py` extracts fonts from it. Icons are already vendored in
-  `server/assets/icons/` and need no extraction.
-- `GLANCES_URL` must be a real, LAN-reachable address when running natively.
-  `host.docker.internal` (the Docker-only default) will not resolve.
-- On startup the server prints a config banner (`glances=... tz=... icons=... font=...`).
-  If icons or the DejaVu font weren't found, it says so there. Check that line first if
-  the dashboard looks wrong.
-- In Git Bash, use forward slashes: `python server/serve_dashboard.py`, not
-  `python server\serve_dashboard.py` (backslashes are swallowed as escapes).
+The dashboard lists stopped containers first. If the container list exceeds the available display space, it scrolls every minute while keeping stopped containers visible.
 
-### Glances API calls
+#### Filesystem monitoring
 
-The dashboard uses the [Glances RESTful/JSON API v4](https://glances.readthedocs.io/en/latest/api/restful.html). It requests these read-only endpoints concurrently when rendering a fresh frame:
+Filesystem metrics depend on the host paths accessible to Glances.
 
-| Endpoint | Dashboard data |
-| --- | --- |
-| `/api/4/quicklook` | CPU, memory, swap, and system load percentages |
-| `/api/4/system` | Host and operating-system description |
-| `/api/4/uptime` | System uptime |
-| `/api/4/mem` | Detailed used, total, and percentage memory values |
-| `/api/4/sensors` | CPU/package temperature, when exposed by the host |
-| `/api/4/fs` | Capacity and usage for the configured mount points |
-| `/api/4/containers` | Container names and running states |
-
-Glances also serves interactive API documentation from its own `/docs#/` route, normally `http://<glances-host>:61208/docs#/`. Start Glances in web-server mode with `glances -w`; its default API root is `http://localhost:61208/api/4`. Review the official documentation's security guidance before making the API reachable outside a trusted LAN.
+Use the `/api/5/fs` endpoint to identify the available mount points and set the corresponding values in `.env` to match the returned `mnt_point` values.
 
 ## Configuration
 
-Docker Compose reads `.env` from the project root; the native server reads it too
-(via `server/dotenv_loader.py`), so the same file drives both workflows.
+Both Docker Compose and the standalone Python server read configuration from the `.env` file in the project root.
 
-| Variable | Default | Purpose |
+### Server settings
+
+| Variable | Default | Description |
 | --- | --- | --- |
-| `DASHBOARD_TITLE` | `HOMELAB` | Heading displayed on the dashboard |
-| `GLANCES_URL` | `http://host.docker.internal:61208/api/4` | Existing Glances API v4 base URL. Set this to a real LAN address for native runs. |
-| `DISPLAY_TZ` | `UTC` | IANA timezone used for the displayed date and time |
-| `LISTEN_ADDRESS` | `0.0.0.0` | Host interface `serve_dashboard.py` binds to natively, or that Compose publishes on |
-| `PORT` | `8070` | Host port `serve_dashboard.py` binds to natively, or that Compose publishes on (the container always listens on `8070` internally) |
-| `ICON_DIR` | `server/assets/icons` (relative to the server code) | Advanced: override where icon PNGs are read from |
-| `FONT_DIR` | `server/assets/fonts` (relative to the server code) | Advanced: override where DejaVu `.ttf` files are read from |
-| `OUTPUT_DIR` | `server/output` | Advanced: where `generate_demo.py` and the CLI write rendered PNGs (unused by the running server, which serves from memory) |
-| `SYSTEM_DISK_LABEL` | `SYSTEM` | First disk label |
-| `SYSTEM_DISK_MOUNT` | `/` | Exact Glances mount point for the first disk |
-| `MEDIA_DISK_LABEL` | `MEDIA` | Second disk label |
-| `MEDIA_DISK_MOUNT` | `/mnt/media` | Exact Glances mount point for the second disk |
-| `WEATHER_ENABLED` | `false` | Enables Open-Meteo requests |
-| `WEATHER_LOCATION` | `YOUR LOCATION` | Location label shown on screen |
-| `WEATHER_LAT`, `WEATHER_LON` | `0`, `0` | Forecast coordinates |
-| `WEATHER_TEMP_UNIT` | `fahrenheit` | Open-Meteo `fahrenheit` or `celsius` unit |
-| `WEATHER_WIND_UNIT` | `mph` | Open-Meteo `mph`, `kmh`, `ms`, or `kn` unit |
-| `WEATHER_CACHE_SECONDS` | `600` | Successful forecast cache duration |
-| `WEATHER_RETRY_SECONDS` | `60` | Minimum delay after a failed forecast attempt |
-| `RENDER_CACHE_SECONDS` | `2` | Short image cache that collapses duplicate requests |
-| `RENDER_CONCURRENCY` | `2` | Maximum simultaneous image renders |
-| `DEBUG` | `false` | Enables diagnostic server logging |
+| `DASHBOARD_TITLE` | `HOMELAB` | Dashboard heading |
+| `GLANCES_URL` | `http://host.docker.internal:61208/api/5` | Glances API base URL, including the API version |
+| `DISPLAY_TZ` | `UTC` | IANA time zone for the displayed date and time |
+| `LISTEN_ADDRESS` | `0.0.0.0` | Network interface on which the server is exposed |
+| `PORT` | `8070` | Server port exposed on the host |
+| `RENDER_CACHE_SECONDS` | `2` | Duration for which rendered images are cached |
+| `RENDER_CONCURRENCY` | `2` | Maximum number of concurrent image renders |
+| `DEBUG` | `false` | Enables diagnostic logging |
 
-Weather is disabled by default. To enable it:
+When running without Docker, set `GLANCES_URL` to a reachable network address. The `host.docker.internal` hostname is intended for Docker environments.
+
+The Docker container listens on port `8070` internally, regardless of the configured host port.
+
+### Storage settings
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SYSTEM_DISK_LABEL` | `SYSTEM` | Display label for the first disk |
+| `SYSTEM_DISK_MOUNT` | `/` | Glances mount point for the first disk |
+| `MEDIA_DISK_LABEL` | `MEDIA` | Display label for the second disk |
+| `MEDIA_DISK_MOUNT` | `/mnt/media` | Glances mount point for the second disk |
+
+Mount points must match the values returned by the Glances filesystem endpoint.
+
+### Weather settings
+
+Weather integration is disabled by default.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WEATHER_ENABLED` | `false` | Enables weather integration |
+| `WEATHER_LOCATION` | `YOUR LOCATION` | Location name displayed on the dashboard |
+| `WEATHER_LAT` | `0` | Latitude in decimal degrees |
+| `WEATHER_LON` | `0` | Longitude in decimal degrees |
+| `WEATHER_TEMP_UNIT` | `fahrenheit` | Temperature unit: `fahrenheit` or `celsius` |
+| `WEATHER_WIND_UNIT` | `mph` | Wind speed unit: `mph`, `kmh`, `ms`, or `kn` |
+| `WEATHER_CACHE_SECONDS` | `600` | Duration for which successful weather responses are cached |
+| `WEATHER_RETRY_SECONDS` | `60` | Minimum interval between failed weather requests |
+
+To enable weather integration, update `.env` with your location and preferred units:
 
 ```dotenv
 WEATHER_ENABLED=true
@@ -153,87 +144,345 @@ WEATHER_WIND_UNIT=mph
 
 Weather data is provided by [Open-Meteo](https://open-meteo.com/) under its published attribution terms.
 
-## Image and preview endpoints
+### Asset and output settings
 
-| Endpoint | Output |
-| --- | --- |
-| `/preview` | Auto-refreshing portrait browser preview |
-| `/preview/landscape` | Auto-refreshing landscape browser preview |
-| `/dash.png` | 758×1024 portrait PNG |
-| `/dash-landscape.png` | 1024×758 landscape PNG for browser preview |
-| `/dash-landscape-kindle.png` | Landscape dashboard rotated into a 758×1024 PW2 framebuffer |
-| `/time` | Unix time used by the Kindle refresh scheduler |
-| `/healthz` | Lightweight container health endpoint |
+These settings are primarily intended for development and customization.
 
-The HTTP service has no authentication. Bind it to a trusted LAN and do not expose it directly to the public internet. Set `LISTEN_ADDRESS=127.0.0.1` if only the local host should reach it.
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ICON_DIR` | `server/assets/icons` | Directory containing rasterized icons |
+| `FONT_DIR` | `server/assets/fonts` | Directory containing DejaVu fonts |
+| `OUTPUT_DIR` | `server/output` | Output directory for images generated using the CLI or demo script |
 
-## Install the KUAL extension
+The default asset directories are resolved relative to the server code.
 
-1. Copy `kindle-extension` to the Kindle USB drive as `extensions/kindle-dashboard`.
-2. In that copied folder, duplicate `config.sh.example` as `config.sh`.
-3. Set `DASHBOARD_BASE_URL` to an address the Kindle can reach:
+`OUTPUT_DIR` does not affect the running HTTP server, which serves rendered images directly from memory.
+
+## Kindle installation
+
+1. Connect the Kindle to your computer over USB.
+2. Copy the `kindle-extension` directory to the Kindle as `extensions/kindle-dashboard`.
+3. Copy `config.sh.example` to `config.sh` inside the extension directory.
+4. Update `DASHBOARD_BASE_URL` in `config.sh` with the address of your dashboard server.
 
    ```sh
    DASHBOARD_BASE_URL="http://192.0.2.10:8070"
    FULL_REFRESH_EVERY=5
    ```
 
-4. Safely eject the Kindle. Open KUAL, choose **Homelab Dashboard**, and select portrait or landscape.
+5. Safely eject the Kindle.
+6. Open KUAL, select **Homelab Dashboard**, and choose portrait or landscape mode.
 
-Do not include an endpoint path in `DASHBOARD_BASE_URL`. The extension selects the correct endpoint for each KUAL action. In landscape mode, hold the Kindle with its power button on the right.
+Use the server's base URL without an endpoint path. The extension selects the appropriate endpoint based on the selected orientation.
 
-The start script downloads a complete frame before stopping the native interface. If the dashboard server cannot be reached, the Kindle interface remains active. Once running, updates are scheduled just after each server-side minute changes; this avoids having to launch the dashboard on the zeroth second manually. Every fifth update is a full e-ink refresh by default to reduce ghosting.
+In landscape mode, position the Kindle with the power button on the right.
 
-## Exit behavior
+### Refresh behavior
 
-Press the power button once and wait. The dashboard notices the hardware event quickly, but restarting the Kindle framework and repainting Home commonly takes tens of seconds on the Paperwhite 2. Repeated presses can trigger additional power behavior while restoration is underway.
+The extension downloads an initial dashboard image before stopping the Kindle interface. If the server is unreachable, the Kindle interface remains active.
 
-Connecting USB storage also requests an exit. The extension displays a restoration message, waits for the application manager to become usable, opens Home, and repeats the Home request once for a reliable repaint. A forced reboot should be reserved for recovery if the normal exit does not complete.
+Once the dashboard is running, updates occur shortly after each minute boundary, synchronized with the server clock.
 
-Runtime logs are written to `extensions/kindle-dashboard/dashboard.log` and automatically trimmed.
+A full e-ink refresh is performed every fifth update by default to reduce ghosting. This interval can be adjusted using `FULL_REFRESH_EVERY` in `config.sh`.
 
-## Battery and always-on use
+If two updates in a row fail, the Kindle keeps the last dashboard image and shows an offline indicator over it. These settings in `config.sh` control it:
 
-The dashboard stops the normal Kindle framework while active and updates only once per minute, so display activity is modest. Wi-Fi, rendering downloads, and periodic full refreshes still consume power.
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `OFFLINE_AFTER_FAILURES` | `2` | Failed updates in a row before the indicator appears |
+| `OFFLINE_STRIP_EVERY` | `5` | How often to download a new indicator image, in successful updates. Set it to `0` to show a plain text message instead |
 
-Keeping a lithium-ion battery continuously at full charge and high temperature can accelerate aging. Use a reputable low-power USB supply, keep the Kindle ventilated and out of direct sun, and periodically inspect it for unusual heat, swelling, or enclosure separation. Disconnect it if the battery appears damaged. The extension does not modify charging limits or battery firmware.
+### Exiting the dashboard
 
-## Troubleshooting
+Press the power button once to exit the dashboard and restore the Kindle interface.
 
-- **Dashboard unavailable at start:** confirm the Kindle can open the server IP over Wi-Fi and that the host firewall allows the configured port.
-- **Metrics unavailable:** call Glances `/api/4/quicklook` from another machine and confirm `GLANCES_URL` contains `/api/4`.
-- **Containers missing:** give Glances read-only access to `/var/run/docker.sock` and verify `/api/4/containers`.
-- **Disk missing:** inspect `/api/4/fs` and copy the exact `mnt_point` into the corresponding `.env` value.
-- **Weather unavailable:** enable weather, use decimal latitude/longitude values, and confirm the container can reach `api.open-meteo.com`.
-- **KUAL entry does not appear:** confirm the folder is exactly `extensions/kindle-dashboard` and contains `config.xml`, `menu.json`, `config.sh`, and `bin/`.
-- **White screen after exit:** wait for framework restoration. The tested PW2 may take 30–60 seconds before Home is responsive.
-- **Landscape is sideways:** use `/dash-landscape-kindle.png` through the supplied KUAL action, not the browser-oriented landscape PNG.
-- **Icons missing or text looks wrong (no bold, wrong spacing):** check the startup banner
-  the server prints. It reports how many icons were found and which font source was used.
-  Icons are vendored in the repo, so a missing count usually means `ICON_DIR` was overridden
-  incorrectly. A missing font usually means you're running natively and haven't run
-  `python scripts/sync_dev_assets.py` yet (see [Native development](#native-development)).
+Restoring the Kindle framework and repainting the Home screen may take several seconds on the Paperwhite 2. Avoid pressing the power button repeatedly while restoration is in progress.
 
-## Development and tests
+Connecting the Kindle over USB for storage access also exits the dashboard.
 
-Dependencies are pinned in `requirements.txt`. Run the suite either the same way CI does
-(natively), or through the Docker image production uses:
+During restoration, the extension displays a status message, waits for the application manager to become available, and requests the Home screen twice to ensure the display is repainted.
+
+If the normal exit process fails, a forced reboot may be necessary.
+
+Runtime logs are stored in `extensions/kindle-dashboard/dashboard.log` and automatically trimmed to limit file growth.
+
+## API endpoints
+
+### Dashboard server
+
+| Endpoint | Description |
+| --- | --- |
+| `/preview` | Auto-refreshing portrait browser preview |
+| `/preview/landscape` | Auto-refreshing landscape browser preview |
+| `/dash.png` | Portrait dashboard image (758 × 1024) |
+| `/dash-landscape.png` | Landscape dashboard image (1024 × 758) |
+| `/dash-landscape-kindle.png` | Landscape image rotated for the Paperwhite 2 framebuffer (758 × 1024) |
+| `/time` | Unix timestamp used to synchronize Kindle updates |
+| `/healthz` | Server health check |
+
+The dashboard server does not provide authentication. Keep it accessible only within a trusted network and avoid exposing it directly to the public internet.
+
+To restrict access to the host machine, set:
+
+```dotenv
+LISTEN_ADDRESS=127.0.0.1
+```
+
+### Glances API
+
+The dashboard uses the [Glances RESTful API](https://glances.readthedocs.io/en/latest/api/restful.html) to collect system metrics.
+
+Both API v5 and v4 are supported. The API version specified in `GLANCES_URL` determines which endpoints the server uses.
+
+The following read-only endpoints are requested concurrently when generating a new dashboard image:
+
+| Endpoint | Data |
+| --- | --- |
+| `/api/5/quicklook` | CPU, memory, swap, and system load percentages |
+| `/api/5/system` | Host and operating system information |
+| `/api/5/uptime` | System uptime |
+| `/api/5/mem` | Memory usage and capacity |
+| `/api/5/sensors` | CPU and package temperatures, when available |
+| `/api/5/fs` | Storage usage and capacity |
+| `/api/5/containers` | Container names and running states |
+
+For Glances API v4, replace `/api/5` with `/api/4`.
+
+Interactive API documentation is available at:
+
+```text
+http://<glances-host>:61208/docs#/
+```
+
+#### Network access
+
+Start Glances in web server mode:
 
 ```sh
-# Native
-cd server && python -m unittest -v test_dashboard
+glances -w
+```
 
-# Docker
+Glances 5 listens on `127.0.0.1` by default. To allow access from another machine or container, configure it to listen on all network interfaces:
+
+```sh
+glances -w -B 0.0.0.0
+```
+
+If Glances runs in Docker, add `-B 0.0.0.0` to the `GLANCES_OPT` environment variable.
+
+The Glances API does not require a password by default. Refer to the official Glances security documentation before allowing access outside a trusted network.
+
+## Development
+
+### Docker development
+
+The standard Docker Compose configuration copies the server source into the image. Changes to the source therefore require rebuilding the image.
+
+The development Compose configuration mounts the local `server/` directory into the container, allowing source changes to take effect after restarting the service.
+
+Start the development environment:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+```
+
+After modifying the source, restart the service:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.dev.yml restart
+```
+
+The development configuration also enables debug logging and relaxes the read-only filesystem restrictions used by the standard configuration.
+
+To run the standard configuration, omit the development Compose file:
+
+```sh
+docker compose up -d --build
+```
+
+### Local development
+
+The server can also run directly with Python without using a Docker container at runtime.
+
+Build the Docker image once before setting up the local environment. The asset synchronization script uses the image to extract the required DejaVu fonts.
+
+```sh
+docker compose build
+```
+
+Create a Python virtual environment:
+
+```sh
+python -m venv .venv
+```
+
+Activate the virtual environment using the command appropriate for your shell.
+
+**Linux or macOS**
+
+```sh
+source .venv/bin/activate
+```
+
+**Windows (Git Bash)**
+
+```sh
+source .venv/Scripts/activate
+```
+
+**Windows (PowerShell)**
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+Install dependencies and synchronize the required assets:
+
+```sh
+pip install -r requirements.txt
+python scripts/sync_dev_assets.py
+```
+
+Start the server:
+
+```sh
+python server/serve_dashboard.py
+```
+
+The icon assets are included in the repository under `server/assets/icons/` and do not require extraction.
+
+Ensure `GLANCES_URL` in `.env` points to a reachable network address rather than `host.docker.internal`.
+
+On startup, the server logs the configured Glances address, time zone, icon availability, and font source. Check this output if the dashboard displays missing icons or unexpected typography.
+
+When using Git Bash, use forward slashes in file paths.
+
+### Running tests
+
+Python dependencies are pinned in `requirements.txt`.
+
+Tests can run locally or within the Docker environment.
+
+**Local**
+
+```sh
+cd server
+python -m unittest -v test_dashboard
+```
+
+**Docker**
+
+```sh
 docker compose build
 docker compose run --rm --no-deps dashboard python -m unittest -v test_dashboard.py
 ```
 
-The test suite covers Glances failures, weather caching and mappings, metric formatting, both layouts, Kindle framebuffer rotation, all HTTP image routes, and that icons/fonts actually resolve (rather than silently falling back).
+The test suite covers:
+
+- Glances API failures and unavailable metrics
+- Weather caching and condition mapping
+- Metric formatting
+- Portrait and landscape layouts
+- Kindle framebuffer rotation
+- HTTP image endpoints
+- Icon and font availability
+
+## Battery and continuous operation
+
+The extension stops the Kindle framework while the dashboard is active and updates the display once per minute.
+
+Although e-ink displays require relatively little power between updates, Wi-Fi connectivity, image downloads, and periodic full refreshes continue to consume power.
+
+Keeping a lithium-ion battery fully charged for extended periods, particularly at elevated temperatures, can accelerate battery degradation.
+
+For continuous operation:
+
+- Use a reliable USB power supply.
+- Keep the Kindle ventilated and away from direct sunlight.
+- Periodically inspect the device for unusual heat, battery swelling, or enclosure separation.
+- Disconnect the device from power if the battery shows signs of damage.
+
+The extension does not modify charging limits or battery firmware.
+
+## Troubleshooting
+
+### Dashboard does not start
+
+Verify that the Kindle can reach the dashboard server over Wi-Fi. Check the configured server address and ensure the host firewall allows connections to the dashboard port.
+
+### System metrics are unavailable
+
+Verify that the Glances API is reachable from another machine.
+
+```sh
+curl http://192.0.2.20:61208/api/5/quicklook
+```
+
+Ensure `GLANCES_URL` includes the correct API version. If connections to Glances 5 are refused, verify that it was started with the appropriate bind address.
+
+### Containers are missing
+
+Ensure Glances has read-only access to `/var/run/docker.sock` and verify that the `/api/5/containers` endpoint returns container information.
+
+If stopped containers are missing, enable `all=True` under `[containers]` in `glances.conf`.
+
+### Storage metrics are missing
+
+Inspect the response from `/api/5/fs` and update the corresponding mount point in `.env` to match the returned `mnt_point` value.
+
+### Weather data is unavailable
+
+Ensure weather integration is enabled and that valid decimal coordinates are configured.
+
+Verify that the server can reach `api.open-meteo.com`.
+
+### KUAL does not display the extension
+
+Verify that the extension is installed at `extensions/kindle-dashboard` and contains the following files and directories:
+
+```text
+extensions/kindle-dashboard/
+├── bin/
+├── config.xml
+├── config.sh
+└── menu.json
+```
+
+### White screen after exiting
+
+Allow the Kindle framework to finish restoring. On the Paperwhite 2, the Home screen may take 30–60 seconds to become responsive.
+
+Avoid pressing the power button repeatedly during this process.
+
+### Incorrect landscape orientation
+
+Use the landscape action provided by the KUAL extension.
+
+The Kindle requires `/dash-landscape-kindle.png`, which is rotated for its framebuffer. The standard `/dash-landscape.png` endpoint is intended for browser previews.
+
+### Missing icons or incorrect typography
+
+Check the server's startup logs for icon availability and the configured font source.
+
+Icons are included in the repository. If they are missing, verify that `ICON_DIR` points to the correct directory.
+
+When running locally, missing fonts may indicate that the asset synchronization script has not been run:
+
+```sh
+python scripts/sync_dev_assets.py
+```
+
+Refer to [Local development](#local-development) for the complete setup instructions.
 
 ## Credits and licenses
 
 Created by **ZEUSGMJ**.
 
-[jackwuwei/kindle-dashboard](https://github.com/jackwuwei/kindle-dashboard) was used as a reference and architectural inspiration for serving a Pillow-rendered dashboard to a jailbroken Kindle. This project’s implementation is independently written.
+[jackwuwei/kindle-dashboard](https://github.com/jackwuwei/kindle-dashboard) served as an architectural reference for displaying Pillow-rendered dashboard images on a jailbroken Kindle. This project's implementation was developed independently.
 
-Dashboard code is released under the [MIT License](LICENSE). Lucide icons are distributed with their original license and version information in `server/assets/icons/` (rasterized PNGs, used at runtime) and `server/assets/lucide/` (original SVG sources, kept for re-rasterizing if icons change).
+The dashboard is released under the [MIT License](LICENSE).
+
+[Lucide](https://lucide.dev/) icons are distributed with their original license and version information:
+
+- `server/assets/icons/` — Rasterized PNG icons used by the dashboard.
+- `server/assets/lucide/` — Original SVG sources retained for generating updated icon assets.
