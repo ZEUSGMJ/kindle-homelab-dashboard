@@ -24,7 +24,9 @@ This project does not jailbreak your Kindle. Refer to the [Kindle Modding Wiki](
 
 ## Getting started
 
-Clone or download the repository and create a local configuration file:
+Setup has two parts: a server that creates the dashboard images, and an extension that displays them on the Kindle. Set up the server first, then follow [Kindle installation](#kindle-installation).
+
+To run the server without downloading the repository, use the [published image](#using-the-published-image). Otherwise, clone or download the repository and create a local configuration file:
 
 ```sh
 cp .env.example .env
@@ -67,7 +69,7 @@ curl http://192.0.2.20:61208/api/5/containers
 
 #### Using the published image
 
-Each update to `main` that passes the tests is published as a `linux/amd64` image. To run the dashboard from an existing Compose file without cloning the repository, add this service:
+Each update to `main` that passes the tests is published as a `linux/amd64` image. To use it, add this service to your Compose file:
 
 ```yaml
 services:
@@ -89,7 +91,7 @@ docker compose pull && docker compose up -d
 
 Images are also tagged with the full commit hash. Use one in place of `latest` to stay on a specific version or return to an earlier one.
 
-The Kindle extension is not part of the image. When its files change, copy them to the Kindle again.
+The image contains only the server. The Kindle extension is [installed](#kindle-installation) and [updated](#updating-the-extension) separately.
 
 #### Container monitoring
 
@@ -186,22 +188,30 @@ The default asset directories are resolved relative to the server code.
 
 ## Kindle installation
 
-1. Connect the Kindle to your computer over USB.
-2. Copy the `kindle-extension` directory to the Kindle as `extensions/kindle-dashboard`.
-3. Copy `config.sh.example` to `config.sh` inside the extension directory.
-4. Update `DASHBOARD_BASE_URL` in `config.sh` with the address of your dashboard server.
+1. Download [`kindle-dashboard.zip`](https://github.com/ZEUSGMJ/kindle-homelab-dashboard/releases/latest/download/kindle-dashboard.zip) from the latest release and extract it on your computer.
+2. Connect the Kindle to your computer over USB.
+3. Copy the extracted `kindle-dashboard` folder that contains `config.xml` into the Kindle's `extensions` folder.
+4. On the Kindle, open `extensions/kindle-dashboard` and make a copy of `config.sh.example` named `config.sh`.
+5. Update `DASHBOARD_BASE_URL` in `config.sh` with the address of your dashboard server.
 
    ```sh
    DASHBOARD_BASE_URL="http://192.0.2.10:8070"
    FULL_REFRESH_EVERY=5
    ```
 
-5. Safely eject the Kindle.
-6. Open KUAL, select **Homelab Dashboard**, and choose portrait or landscape mode.
+6. Safely eject the Kindle.
+7. Open KUAL, select **Homelab Dashboard**, and choose portrait or landscape mode.
 
 Use the server's base URL without an endpoint path. The extension selects the appropriate endpoint based on the selected orientation.
 
 In landscape mode, position the Kindle with the power button on the right.
+
+### Updating the extension
+
+1. [Exit the dashboard](#exiting-the-dashboard) and connect the Kindle to your computer over USB.
+2. Download and extract the latest [`kindle-dashboard.zip`](https://github.com/ZEUSGMJ/kindle-homelab-dashboard/releases/latest/download/kindle-dashboard.zip).
+3. Copy the contents of the extracted `kindle-dashboard` folder into `extensions/kindle-dashboard` on the Kindle and replace the existing files. The ZIP does not include `config.sh`, so your settings are kept.
+4. Safely eject the Kindle and start the dashboard from KUAL.
 
 ### Refresh behavior
 
@@ -412,6 +422,12 @@ The test suite covers:
 - Kindle framebuffer rotation
 - HTTP image endpoints
 - Icon and font availability
+
+### Releasing the Kindle extension
+
+Publish a GitHub release from `main` when files in `kindle-extension/` change. The release workflow builds `kindle-dashboard.zip` and attaches it to the release.
+
+The server image does not need a release. It is published after each update to `main`.
 
 ## Battery and continuous operation
 
