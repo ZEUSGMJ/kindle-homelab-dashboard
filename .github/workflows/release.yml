@@ -1,0 +1,29 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  kindle-extension:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # config.sh stays out of the ZIP so extracting an update can't replace the user's settings.
+      - name: Build ZIP
+        run: |
+          git archive \
+            --format=zip \
+            --prefix=kindle-dashboard/ \
+            --add-file=LICENSE \
+            --output=kindle-dashboard.zip \
+            HEAD:kindle-extension
+
+      - name: Attach ZIP to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" kindle-dashboard.zip --clobber
