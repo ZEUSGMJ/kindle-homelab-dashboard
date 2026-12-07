@@ -1,3 +1,4 @@
+import http.client
 import io
 import threading
 import unittest
@@ -423,6 +424,27 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(response.headers["Content-Type"], "image/png")
                 self.assertEqual(response.read(), b"")
         render.assert_not_called()
+
+    def test_client_disconnect_is_not_a_render_failure(self):
+        rendered = (b"png", datetime.now(ZoneInfo("UTC")))
+        with (
+            mock.patch("serve_dashboard.render_for_request", return_value=rendered),
+            mock.patch.object(self.httpd, "handle_error") as handle_error,
+        ):
+            for path in ("/dash.png",):
+                with mock.patch.object(
+                    server.DashboardHandler, "_send_bytes", side_effect=ConnectionAbortedError
+                ) as send:
+                    with self.assertRaises(http.client.RemoteDisconnected):
+                        self.fetch(path)
+                send.assert_called_once()
+        handle_error.assert_not_called()
+
+    def test_render_failure_returns_503(self):
+        with mock.patch("serve_dashboard.render_for_request", side_effect=RuntimeError("broken")):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.fetch("/dash.png")
+        self.assertEqual(error.exception.code, 503)
 
     def test_unknown_route_is_404(self):
         with self.assertRaises(urllib.error.HTTPError) as error:

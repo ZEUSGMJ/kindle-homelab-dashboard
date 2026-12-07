@@ -176,6 +176,13 @@ LANDSCAPE_PREVIEW_HTML = build_preview_html(
 class DashboardHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except ConnectionError:
+            # Reloading or closing the preview drops requests that are still rendering.
+            pass
+
     def _send_bytes(self, status: int, content_type: str, body: bytes, **headers: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -221,15 +228,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path in IMAGE_ROUTES:
             try:
                 png, rendered_at = render_for_request(IMAGE_ROUTES[path])
-                self._send_bytes(
-                    200,
-                    "image/png",
-                    png,
-                    X_Dashboard_Rendered_At=rendered_at.isoformat(),
-                )
             except Exception as exc:
                 print(f"[kindle-dashboard] render failed for {path}: {exc}", flush=True)
                 self._send_bytes(503, "text/plain; charset=utf-8", b"dashboard render failed\n")
+                return
+            self._send_bytes(
+                200,
+                "image/png",
+                png,
+                X_Dashboard_Rendered_At=rendered_at.isoformat(),
+            )
             return
         self._send_bytes(404, "text/plain; charset=utf-8", b"not found\n")
 
@@ -255,7 +263,12 @@ def main() -> None:
     _print_startup_banner()
     server = ThreadingHTTPServer((HOST, PORT), DashboardHandler)
     print(f"[kindle-dashboard] Serving on {HOST}:{PORT}", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("[kindle-dashboard] Stopped", flush=True)
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":
