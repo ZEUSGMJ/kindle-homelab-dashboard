@@ -1,4 +1,12 @@
 #!/bin/sh
 
 DASHBOARD_BASE_URL="http://192.0.2.10:8070"
+
+# Full e-ink refresh interval in updates (0 to disable).
 FULL_REFRESH_EVERY=5
+
+# Consecutive fetch failures before showing the offline indicator.
+OFFLINE_AFTER_FAILURES=2
+
+# Offline indicator refresh interval in successful fetch cycles (0 to disable).
+OFFLINE_STRIP_EVERY=5

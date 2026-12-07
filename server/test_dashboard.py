@@ -335,6 +335,20 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((kindle.size, kindle.mode), ((758, 1024), "L"))
         self.assertEqual(kindle, landscape.rotate(-90, expand=True))
 
+    def test_battery_renders_at_every_level_in_all_layouts(self):
+        stats, weather, now = render_fixture()
+        for render in (dashboard.render, dashboard.render_landscape):
+            without_battery = render(stats, now, weather).tobytes()
+            frames = {
+                render(stats, now, weather, level, charging).tobytes()
+                for level in (0, 50, 100)
+                for charging in (False, True)
+            }
+            self.assertEqual(len(frames), 6)
+            self.assertNotIn(without_battery, frames)
+        for orientation in ("portrait", "landscape-kindle"):
+            dashboard.render_offline_strip(orientation, "14:09", 0, True)
+
     def test_render_survives_null_weather_code(self):
         stats, weather, now = render_fixture()
         weather["weather_code"] = None
@@ -400,7 +414,7 @@ class HttpTests(unittest.TestCase):
             "landscape-kindle": dashboard.render_landscape_for_kindle(stats, now, weather),
         }
 
-        def fake_render(orientation):
+        def fake_render(orientation, battery=None, charging=False):
             output = io.BytesIO()
             images[orientation].save(output, "PNG")
             return output.getvalue(), now
@@ -429,9 +443,10 @@ class HttpTests(unittest.TestCase):
         rendered = (b"png", datetime.now(ZoneInfo("UTC")))
         with (
             mock.patch("serve_dashboard.render_for_request", return_value=rendered),
+            mock.patch("serve_dashboard.render_offline_strip_png", return_value=b"png"),
             mock.patch.object(self.httpd, "handle_error") as handle_error,
         ):
-            for path in ("/dash.png",):
+            for path in ("/dash.png", "/offline-strip.png"):
                 with mock.patch.object(
                     server.DashboardHandler, "_send_bytes", side_effect=ConnectionAbortedError
                 ) as send:

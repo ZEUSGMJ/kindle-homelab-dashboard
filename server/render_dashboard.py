@@ -479,8 +479,8 @@ def draw_centered_icon_label(
     draw.text((x, y - 1), label, font=face, fill=BLACK)
 
 
-def draw_rule(draw: ImageDraw.ImageDraw, y: int) -> None:
-    draw.line([(MARGIN, y), (WIDTH - MARGIN, y)], fill=LIGHT, width=1)
+def draw_rule(draw: ImageDraw.ImageDraw, y: int, width: int = WIDTH, margin: int = MARGIN) -> None:
+    draw.line([(margin, y), (width - margin, y)], fill=LIGHT, width=1)
 
 
 def draw_bar(draw: ImageDraw.ImageDraw, x: int, y: int, width: int, height: int, percent: float) -> None:
@@ -488,6 +488,73 @@ def draw_bar(draw: ImageDraw.ImageDraw, x: int, y: int, width: int, height: int,
     fill_width = max(0, min(width - 2, round((width - 2) * float(percent) / 100.0)))
     if fill_width:
         draw.rectangle([x + 1, y + 1, x + fill_width, y + height - 1], fill=BLACK)
+
+
+def draw_battery(
+    image: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    right: int,
+    center_y: int,
+    battery: int,
+    charging: bool,
+    face: ImageFont.FreeTypeFont,
+) -> int:
+    """Draw a right-anchored battery gauge and return its left edge."""
+    label = f"{battery}%"
+    _, top, _, bottom = draw.textbbox((0, 0), label, font=face)
+    draw.text((right, center_y - (top + bottom) // 2), label, font=face, fill=BLACK, anchor="ra")
+
+    body_width, body_height, inset = 30, 16, 4
+    x = right - text_width(draw, label, face) - 10 - body_width
+    y = center_y - body_height // 2
+    draw.rounded_rectangle([x, y, x + body_width - 1, y + body_height - 1], radius=3, outline=BLACK, width=2)
+    draw.rectangle([x + body_width, center_y - 3, x + body_width + 1, center_y + 2], fill=BLACK)
+    level = round((body_width - 2 * inset) * battery / 100)
+    if level:
+        draw.rectangle([x + inset, y + inset, x + inset + level - 1, y + body_height - inset - 1], fill=BLACK)
+
+    if charging:
+        x -= 20
+        draw_icon(image, "zap", x, center_y - 8, 16, BLACK)
+    return x
+
+
+def draw_header_clock(
+    draw: ImageDraw.ImageDraw,
+    right: int,
+    y: int,
+    now: datetime,
+    face: ImageFont.FreeTypeFont,
+) -> None:
+    time_label = now.strftime("%H:%M")
+    draw.text((right, y), time_label, font=face, fill=BLACK, anchor="ra")
+
+    date_label = now.strftime("%a, %b %d").upper().replace(" 0", " ")
+    date_right = right - text_width(draw, time_label, face) - 18
+    draw.text((date_right, y), date_label, font=face, fill=BLACK, anchor="ra")
+
+
+def draw_footer(
+    draw: ImageDraw.ImageDraw,
+    image: Image.Image,
+    width: int,
+    margin: int,
+    y: int,
+    now: datetime,
+    f_footer: ImageFont.FreeTypeFont,
+) -> None:
+    draw.text(
+        (margin, y),
+        now.strftime("updated %Y-%m-%d %H:%M:%S"),
+        font=f_footer,
+        fill=DARK,
+    )
+    footer_label = "POWER: exit dashboard"
+    footer_width = text_width(draw, footer_label, f_footer)
+    footer_icon_size = 14
+    footer_x = width - margin - footer_width - footer_icon_size - 6
+    draw_icon(image, "power", footer_x, y, footer_icon_size, DARK)
+    draw.text((footer_x + footer_icon_size + 6, y), footer_label, font=f_footer, fill=DARK)
 
 
 def format_percent(value: Any) -> str:
@@ -573,7 +640,13 @@ def glances_notice(stats: dict) -> Optional[str]:
     return "Some stats unavailable" if stats.get("partial") else "Glances unavailable"
 
 
-def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] = None) -> Image.Image:
+def render(
+    stats: dict,
+    now: Optional[datetime] = None,
+    weather: Optional[dict] = None,
+    battery: Optional[int] = None,
+    charging: bool = False,
+) -> Image.Image:
     image = Image.new("L", (WIDTH, HEIGHT), color=WHITE)
     draw = ImageDraw.Draw(image)
     now = now or datetime.now(DISPLAY_TZ)
@@ -581,7 +654,7 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
 
     f_title = font(34, bold=True)
     f_header = font(15)
-    f_date = f_title
+    f_battery = font(16, bold=True)
     f_metric = font(40, bold=True)
     f_metric_label = font(14, bold=True)
     f_metric_detail = font(13, bold=True)
@@ -596,12 +669,13 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
     f_footer = font(12)
 
     draw.text((MARGIN, 24), DASHBOARD_TITLE, font=f_title, fill=BLACK)
-    draw.text((WIDTH - MARGIN, 24), now.strftime("%H:%M"), font=f_title, fill=BLACK, anchor="ra")
-    time_width = text_width(draw, now.strftime("%H:%M"), f_title)
-    date_label = now.strftime("%a, %b %d").upper().replace(" 0", " ")
-    draw.text((WIDTH - MARGIN - time_width - 18, 24), date_label, font=f_date, fill=BLACK, anchor="ra")
+    draw_header_clock(draw, WIDTH - MARGIN, 24, now, f_title)
+    hostname_width = WIDTH - 2 * MARGIN
+    if battery is not None:
+        # Long dates leave no room for the battery beside the clock in portrait.
+        hostname_width = draw_battery(image, draw, WIDTH - MARGIN, 88, battery, charging, f_battery) - MARGIN - 16
     hostname = stats.get("hostname") or "unknown host"
-    draw.text((MARGIN, 78), fit_text(draw, hostname, f_header, WIDTH - 2 * MARGIN), font=f_header, fill=BLACK)
+    draw.text((MARGIN, 78), fit_text(draw, hostname, f_header, hostname_width), font=f_header, fill=BLACK)
     draw_rule(draw, HEADER_RULE_Y)
 
     metric_width = (WIDTH - 2 * MARGIN) / 5
@@ -732,18 +806,7 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
         )
     draw_rule(draw, WEATHER_RULE_Y)
 
-    draw.text(
-        (MARGIN, FOOTER_Y),
-        now.strftime("updated %Y-%m-%d %H:%M:%S"),
-        font=f_footer,
-        fill=DARK,
-    )
-    footer_label = "POWER: exit dashboard"
-    footer_width = text_width(draw, footer_label, f_footer)
-    footer_icon_size = 14
-    footer_x = WIDTH - MARGIN - footer_width - footer_icon_size - 6
-    draw_icon(image, "power", footer_x, FOOTER_Y, footer_icon_size, DARK)
-    draw.text((footer_x + footer_icon_size + 6, FOOTER_Y), footer_label, font=f_footer, fill=DARK)
+    draw_footer(draw, image, WIDTH, MARGIN, FOOTER_Y, now, f_footer)
 
     return image
 
@@ -752,8 +815,9 @@ def render_landscape(
     stats: dict,
     now: Optional[datetime] = None,
     weather: Optional[dict] = None,
+    battery: Optional[int] = None,
+    charging: bool = False,
 ) -> Image.Image:
-    """Render the dashboard in landscape orientation."""
     width, height, margin = LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT, LANDSCAPE_MARGIN
     image = Image.new("L", (width, height), color=WHITE)
     draw = ImageDraw.Draw(image)
@@ -762,7 +826,7 @@ def render_landscape(
 
     f_title = font(34, bold=True)
     f_header = font(14)
-    f_date = f_title
+    f_battery = font(19, bold=True)
     f_metric = font(38, bold=True)
     f_metric_label = font(14, bold=True)
     f_metric_detail = font(13, bold=True)
@@ -778,16 +842,18 @@ def render_landscape(
     draw.text((margin, 18), DASHBOARD_TITLE, font=f_title, fill=BLACK)
     hostname = stats.get("hostname") or "unknown host"
     draw.text((margin, 65), fit_text(draw, hostname, f_header, 650), font=f_header, fill=BLACK)
-    draw.text((width - margin, 17), now.strftime("%H:%M"), font=f_title, fill=BLACK, anchor="ra")
-    time_width = text_width(draw, now.strftime("%H:%M"), f_title)
-    date_label = now.strftime("%a, %b %d").upper().replace(" 0", " ")
-    draw.text((width - margin - time_width - 18, 17), date_label, font=f_date, fill=BLACK, anchor="ra")
+    clock_right = width - margin
+    if battery is not None:
+        divider_x = draw_battery(image, draw, clock_right, 37, battery, charging, f_battery) - 16
+        draw.line([(divider_x, 24), (divider_x, 49)], fill=DARK, width=1)
+        clock_right = divider_x - 16
+    draw_header_clock(draw, clock_right, 17, now, f_title)
     uptime = stats.get("uptime") or "--"
     uptime_width = text_width(draw, f"Uptime: {uptime}", f_header)
     uptime_x = width - margin - uptime_width - 22
     draw_icon(image, "clock-3", uptime_x, 64, 16)
     draw.text((uptime_x + 22, 63), f"Uptime: {uptime}", font=f_header, fill=BLACK)
-    draw.line([(margin, 96), (width - margin, 96)], fill=LIGHT, width=1)
+    draw_rule(draw, 96, width, margin)
 
     metric_top = 108
     metric_width = (width - 2 * margin) / 5
@@ -820,10 +886,10 @@ def render_landscape(
         if index:
             divider_x = int(margin + metric_width * index)
             draw.line([(divider_x, 118), (divider_x, 203)], fill=LIGHT, width=1)
-    draw.line([(margin, 220), (width - margin, 220)], fill=LIGHT, width=1)
     notice = glances_notice(stats)
     if notice:
         draw.text((width - margin, 202), notice, font=f_metric_detail, fill=DARK, anchor="ra")
+    draw_rule(draw, 220, width, margin)
 
     left_x = margin
     left_width = 646
@@ -918,15 +984,8 @@ def render_landscape(
             draw.text((rail_right, y), "--", font=f_disk_value, fill=DARK, anchor="ra")
             draw_bar(draw, rail_x, y + 28, rail_right - rail_x, 18, 0)
 
-    # Footer mirrors portrait semantics and remains outside the content regions.
-    draw.line([(margin, 698), (width - margin, 698)], fill=LIGHT, width=1)
-    draw.text((margin, 721), now.strftime("updated %Y-%m-%d %H:%M:%S"), font=f_footer, fill=DARK)
-    footer_label = "POWER: exit dashboard"
-    footer_width = text_width(draw, footer_label, f_footer)
-    footer_icon_size = 14
-    footer_x = width - margin - footer_width - footer_icon_size - 6
-    draw_icon(image, "power", footer_x, 721, footer_icon_size, DARK)
-    draw.text((footer_x + footer_icon_size + 6, 721), footer_label, font=f_footer, fill=DARK)
+    draw_rule(draw, 698, width, margin)
+    draw_footer(draw, image, width, margin, 721, now, f_footer)
 
     return image
 
@@ -935,20 +994,55 @@ def render_landscape_for_kindle(
     stats: dict,
     now: Optional[datetime] = None,
     weather: Optional[dict] = None,
+    battery: Optional[int] = None,
+    charging: bool = False,
 ) -> Image.Image:
     """Rotate landscape clockwise for the portrait PW2 framebuffer.
 
     The resulting frame is viewed with the Kindle's power button on the right.
     """
-    return render_landscape(stats, now, weather).rotate(-90, expand=True)
+    return render_landscape(stats, now, weather, battery, charging).rotate(-90, expand=True)
+
+
+OFFLINE_STRIP_HEIGHT = 64
+
+
+def render_offline_strip(
+    orientation: str,
+    since_label: str,
+    battery: Optional[int] = None,
+    charging: bool = False,
+) -> Image.Image:
+    """Render a small 'OFFLINE since HH:MM' band, pre-rotated to match `orientation`.
+
+    Sized and positioned to sit over the footer band of the matching full-dashboard
+    render, so the Kindle can `eips -g` it at a fixed offset over a retained frame.
+    """
+    width, margin = (WIDTH, MARGIN) if orientation == "portrait" else (LANDSCAPE_WIDTH, LANDSCAPE_MARGIN)
+    image = Image.new("L", (width, OFFLINE_STRIP_HEIGHT), color=WHITE)
+    draw = ImageDraw.Draw(image)
+    f_label = font(16, bold=True)
+
+    draw_rule(draw, 0, width, margin)
+    draw.text((margin, 20), f"OFFLINE since {since_label}", font=f_label, fill=BLACK)
+
+    if battery is not None:
+        draw_battery(image, draw, width - margin, 30, battery, charging, f_label)
+
+    if orientation == "landscape-kindle":
+        image = image.rotate(-90, expand=True)
+    return image
 
 
 def render_png(
     now: Optional[datetime] = None,
     orientation: str = "portrait",
+    battery: Optional[int] = None,
+    charging: bool = False,
 ) -> tuple[bytes, datetime]:
     rendered_at = now or datetime.now(DISPLAY_TZ)
-    # Fetch stats and weather concurrently so their timeouts overlap instead of adding up; the Kindle's own download timeout is only 10 seconds.
+    # Fetch concurrently so the timeouts overlap instead of adding up.
+    # The Kindle's own download timeout is only 10 seconds.
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="collect") as pool:
         stats_future = pool.submit(collect_stats)
         weather_future = pool.submit(collect_weather)
@@ -958,16 +1052,24 @@ def render_png(
         print(f"[DEBUG] stats: {json.dumps(stats, default=str)}", flush=True)
         print(f"[DEBUG] weather: {json.dumps(weather, default=str)}", flush=True)
     if orientation == "portrait":
-        image = render(stats, rendered_at, weather)
+        image = render(stats, rendered_at, weather, battery, charging)
     elif orientation == "landscape":
-        image = render_landscape(stats, rendered_at, weather)
+        image = render_landscape(stats, rendered_at, weather, battery, charging)
     elif orientation == "landscape-kindle":
-        image = render_landscape_for_kindle(stats, rendered_at, weather)
+        image = render_landscape_for_kindle(stats, rendered_at, weather, battery, charging)
     else:
         raise ValueError(f"unsupported orientation: {orientation}")
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue(), rendered_at
+
+
+def render_offline_strip_png(orientation: str, battery: Optional[int] = None, charging: bool = False) -> bytes:
+    since_label = datetime.now(DISPLAY_TZ).strftime("%H:%M")
+    image = render_offline_strip(orientation, since_label, battery, charging)
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
 
 
 def main() -> None:

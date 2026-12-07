@@ -3,7 +3,8 @@ import threading
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from typing import Optional
+from urllib.parse import parse_qs, urlsplit
 
 from render_dashboard import (
     DISPLAY_TZ_NAME,
@@ -12,6 +13,7 @@ from render_dashboard import (
     WEATHER_ENABLED,
     font_source,
     icon_count,
+    render_offline_strip_png,
     render_png,
 )
 
@@ -25,27 +27,41 @@ IMAGE_ROUTES = {
     "/dash-landscape.png": "landscape",
     "/dash-landscape-kindle.png": "landscape-kindle",
 }
+OFFLINE_STRIP_ROUTE = "/offline-strip.png"
+OFFLINE_STRIP_ORIENTATIONS = {"portrait", "landscape", "landscape-kindle"}
 
 _render_slots = threading.BoundedSemaphore(RENDER_CONCURRENCY)
 _cache_guard = threading.Lock()
-_render_locks: dict[str, threading.Lock] = {}
-_render_cache: dict[str, tuple[float, bytes, datetime]] = {}
+_render_locks: dict[tuple, threading.Lock] = {}
+_render_cache: dict[tuple, tuple[float, bytes, datetime]] = {}
 
 
-def render_for_request(orientation: str) -> tuple[bytes, datetime]:
+def parse_battery_params(query: dict[str, list[str]]) -> tuple[Optional[int], bool]:
+    """Parse ?bat=&chg= into (battery 0-100 or None, charging). Malformed input is treated as absent."""
+    battery: Optional[int] = None
+    raw_battery = (query.get("bat") or [None])[0]
+    if raw_battery is not None and raw_battery.isdigit():
+        battery = max(0, min(100, int(raw_battery)))
+    charging = (query.get("chg") or [None])[0] == "1"
+    return battery, charging
+
+
+def render_for_request(orientation: str, battery: Optional[int], charging: bool) -> tuple[bytes, datetime]:
+    cache_key = (orientation, battery, charging)
     with _cache_guard:
-        orientation_lock = _render_locks.setdefault(orientation, threading.Lock())
+        request_lock = _render_locks.setdefault(cache_key, threading.Lock())
 
-    with orientation_lock:
+    with request_lock:
         now = time.monotonic()
-        cached = _render_cache.get(orientation)
+        cached = _render_cache.get(cache_key)
         if cached and now - cached[0] <= RENDER_CACHE_SECONDS:
             return cached[1], cached[2]
 
         with _render_slots:
-            png, rendered_at = render_png(orientation=orientation)
-        _render_cache[orientation] = (time.monotonic(), png, rendered_at)
+            png, rendered_at = render_png(orientation=orientation, battery=battery, charging=charging)
+        _render_cache[cache_key] = (time.monotonic(), png, rendered_at)
         return png, rendered_at
+
 
 PREVIEW_TEMPLATE = """<!doctype html>
 <html lang="en">
@@ -196,9 +212,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_HEAD(self) -> None:
-        path = urlsplit(self.path).path
-        if path in IMAGE_ROUTES:
-            cached = _render_cache.get(IMAGE_ROUTES[path])
+        split = urlsplit(self.path)
+        if split.path in IMAGE_ROUTES:
+            query = parse_qs(split.query)
+            battery, charging = parse_battery_params(query)
+            cache_key = (IMAGE_ROUTES[split.path], battery, charging)
+            cached = _render_cache.get(cache_key)
             if cached:
                 self._send_bytes(
                     200,
@@ -212,7 +231,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self) -> None:
-        path = urlsplit(self.path).path
+        split = urlsplit(self.path)
+        path = split.path
         if path in ("/", "/preview"):
             self._send_bytes(200, "text/html; charset=utf-8", PREVIEW_HTML)
             return
@@ -225,9 +245,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/time":
             self._send_bytes(200, "text/plain; charset=utf-8", f"{int(time.time())}\n".encode())
             return
+        query = parse_qs(split.query)
         if path in IMAGE_ROUTES:
+            battery, charging = parse_battery_params(query)
             try:
-                png, rendered_at = render_for_request(IMAGE_ROUTES[path])
+                png, rendered_at = render_for_request(IMAGE_ROUTES[path], battery, charging)
             except Exception as exc:
                 print(f"[kindle-dashboard] render failed for {path}: {exc}", flush=True)
                 self._send_bytes(503, "text/plain; charset=utf-8", b"dashboard render failed\n")
@@ -238,6 +260,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 png,
                 X_Dashboard_Rendered_At=rendered_at.isoformat(),
             )
+            return
+        if path == OFFLINE_STRIP_ROUTE:
+            orientation = (query.get("o") or ["portrait"])[0]
+            if orientation not in OFFLINE_STRIP_ORIENTATIONS:
+                self._send_bytes(400, "text/plain; charset=utf-8", b"invalid orientation\n")
+                return
+            battery, charging = parse_battery_params(query)
+            try:
+                png = render_offline_strip_png(orientation, battery, charging)
+            except Exception as exc:
+                print(f"[kindle-dashboard] offline strip render failed: {exc}", flush=True)
+                self._send_bytes(503, "text/plain; charset=utf-8", b"offline strip render failed\n")
+                return
+            self._send_bytes(200, "image/png", png)
             return
         self._send_bytes(404, "text/plain; charset=utf-8", b"not found\n")
 
