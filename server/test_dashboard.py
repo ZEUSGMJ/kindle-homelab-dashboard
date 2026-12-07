@@ -276,6 +276,44 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(dashboard.format_temperature(56, "C"), "56\N{DEGREE SIGN}C")
 
 
+class ContainerPageTests(unittest.TestCase):
+    def pages(self, total, minutes, down=()):
+        containers = [
+            {"name": str(index), "status": "exited" if index in down else "running"}
+            for index in range(total)
+        ]
+        result = []
+        for minute in range(minutes):
+            now = datetime.fromtimestamp(minute * 60, ZoneInfo("UTC"))
+            visible, label = dashboard.visible_containers(containers, 3, 9, now)
+            result.append(([item["name"] for item in visible], label))
+        return result
+
+    def test_single_page_has_no_label_and_lists_stopped_first(self):
+        for names, label in self.pages(27, 2, down={20}):
+            self.assertIsNone(label)
+            self.assertEqual(len(names), 27)
+            self.assertEqual(names[:2], ["20", "0"])
+
+    def test_overflow_scrolls_by_whole_rows_each_minute(self):
+        pages = self.pages(32, 3)
+        self.assertEqual([label for _, label in pages], ["Page 1 of 2", "Page 2 of 2", "Page 1 of 2"])
+        self.assertEqual([names[0] for names, _ in pages], ["0", "6", "0"])
+
+    def test_stopped_containers_stay_on_every_page(self):
+        for names, _ in self.pages(70, 6, down={5, 60}):
+            self.assertEqual(names[:2], ["5", "60"])
+
+    def test_every_container_appears_in_one_cycle(self):
+        for total in range(28, 100):
+            for down_count in (0, 1, 4, 24, 25, total):
+                down = set(range(min(down_count, total)))
+                page_count = int(self.pages(total, 1, down)[0][1].split()[-1])
+                pages = self.pages(total, page_count, down)
+                self.assertTrue(all(len(names) <= 27 for names, _ in pages))
+                self.assertEqual(len({name for names, _ in pages for name in names}), total)
+
+
 class RenderTests(unittest.TestCase):
     def test_all_orientations_are_grayscale_and_correctly_sized(self):
         stats, weather, now = render_fixture()

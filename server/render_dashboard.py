@@ -1,5 +1,6 @@
 import io
 import json
+import math
 import os
 import threading
 import time
@@ -542,6 +543,28 @@ def container_is_up(item: dict) -> bool:
     return str(item.get("status") or "").lower() in UP_STATUSES
 
 
+def visible_containers(
+    containers: list[dict], columns: int, rows: int, now: datetime
+) -> tuple[list[dict], Optional[str]]:
+    capacity = columns * rows
+    pinned = [item for item in containers if not container_is_up(item)]
+    scrolling = [item for item in containers if container_is_up(item)]
+    if len(containers) <= capacity:
+        return pinned + scrolling, None
+    # Pinning needs at least one free row, or the rest of the list could never appear.
+    if len(pinned) > capacity - columns:
+        pinned, scrolling = [], pinned + scrolling
+    space = capacity - len(pinned)
+    # Moving by whole rows keeps names in the same column.
+    step = space // columns * columns
+    last_start = math.ceil((len(scrolling) - space) / columns) * columns
+    pages = 1 + math.ceil(last_start / step)
+    # The Kindle fetches once a minute, so the clock can pick the page without server state.
+    page = int(now.timestamp() // 60) % pages
+    start = min(page * step, last_start)
+    return pinned + scrolling[start:start + space], f"Page {page + 1} of {pages}"
+
+
 def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] = None) -> Image.Image:
     image = Image.new("L", (WIDTH, HEIGHT), color=WHITE)
     draw = ImageDraw.Draw(image)
@@ -623,7 +646,9 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
 
     containers = stats.get("containers", [])
     up_count = sum(1 for item in containers if container_is_up(item))
-    draw_icon_label(image, draw, MARGIN, CONTAINER_TITLE_Y, "container", "CONTAINERS", f_section, 22, 9)
+    title_right = draw_icon_label(
+        image, draw, MARGIN, CONTAINER_TITLE_Y, "container", "CONTAINERS", f_section, 22, 9
+    )
     draw.text(
         (WIDTH - MARGIN, CONTAINER_TITLE_Y),
         f"{up_count}/{len(containers)} up",
@@ -635,8 +660,9 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
     columns = 3
     column_gap = 14
     column_width = (WIDTH - 2 * MARGIN - column_gap * (columns - 1)) // columns
-    capacity = columns * CONTAINER_ROWS
-    visible = containers[:capacity]
+    visible, page_label = visible_containers(containers, columns, CONTAINER_ROWS, now)
+    if page_label:
+        draw.text((title_right + 12, CONTAINER_TITLE_Y + 7), page_label, font=f_disk_value, fill=DARK)
     for index, item in enumerate(visible):
         column = index % columns
         row = index // columns
@@ -649,15 +675,6 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
         name = item.get("name") or "?"
         name = fit_text(draw, name, f_container, column_width - 25)
         draw.text((x + 25, y - 1), name, font=f_container, fill=tone)
-
-    if len(containers) > capacity:
-        hidden = len(containers) - capacity + 1
-        last_column = (capacity - 1) % columns
-        last_row = (capacity - 1) // columns
-        x = MARGIN + last_column * (column_width + column_gap)
-        y = CONTAINER_GRID_Y + last_row * CONTAINER_ROW_H
-        draw.rectangle([x, y, x + column_width, y + CONTAINER_ROW_H], fill=WHITE)
-        draw.text((x, y - 1), f"+{hidden} more...", font=f_container, fill=DARK)
     draw_rule(draw, CONTAINER_RULE_Y)
 
     code = _weather_code(weather)
@@ -808,7 +825,7 @@ def render_landscape(
 
     containers = stats.get("containers", [])
     up_count = sum(1 for item in containers if container_is_up(item))
-    draw_icon_label(image, draw, left_x, section_y, "container", "CONTAINERS", f_section, 22, 9)
+    title_right = draw_icon_label(image, draw, left_x, section_y, "container", "CONTAINERS", f_section, 22, 9)
     draw.text(
         (left_x + left_width, section_y),
         f"{up_count}/{len(containers)} up",
@@ -821,8 +838,9 @@ def render_landscape(
     column_gap = 14
     column_width = (left_width - column_gap * (columns - 1)) // columns
     grid_y, row_height = 290, 41
-    capacity = columns * rows
-    visible = containers[:capacity]
+    visible, page_label = visible_containers(containers, columns, rows, now)
+    if page_label:
+        draw.text((title_right + 12, section_y + 6), page_label, font=f_header, fill=DARK)
     for index, item in enumerate(visible):
         column = index % columns
         row = index // columns
@@ -833,13 +851,6 @@ def render_landscape(
         draw_icon(image, "activity" if is_up else "minus", x, y, 18, tone)
         name = fit_text(draw, item.get("name") or "?", f_container, column_width - 25)
         draw.text((x + 25, y - 1), name, font=f_container, fill=tone)
-
-    if len(containers) > capacity:
-        hidden = len(containers) - capacity + 1
-        x = left_x + (columns - 1) * (column_width + column_gap)
-        y = grid_y + (rows - 1) * row_height
-        draw.rectangle([x, y, x + column_width, y + row_height], fill=WHITE)
-        draw.text((x, y - 1), f"+{hidden} more...", font=f_container, fill=DARK)
 
     location = (weather.get("location") or WEATHER_LOCATION).upper()
     code = _weather_code(weather)
