@@ -248,6 +248,14 @@ class StatsTests(unittest.TestCase):
 
         self.assertEqual(stats["cpu"], 8)
         self.assertIn("unavailable", stats["error"])
+        self.assertEqual(dashboard.glances_notice(stats), "Some stats unavailable")
+
+    def test_notice_when_every_glances_request_fails(self):
+        with mock.patch("render_dashboard.glances_get", side_effect=RuntimeError("refused")):
+            stats = dashboard.collect_stats()
+
+        self.assertEqual(dashboard.glances_notice(stats), "Glances unavailable")
+        self.assertIsNone(dashboard.glances_notice({"error": None}))
 
     def test_mounts_sharing_a_device_both_match(self):
         def fetch(path):

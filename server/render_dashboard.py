@@ -186,6 +186,7 @@ def collect_stats() -> dict:
         "disks": [],
         "containers": [],
         "error": None,
+        "partial": False,
     }
 
     paths = ("/quicklook", "/system", "/uptime", "/mem", "/sensors", "/fs", "/containers")
@@ -253,6 +254,7 @@ def collect_stats() -> dict:
             print(f"[DEBUG] containers failed: {exc}", flush=True)
 
     if errors:
+        stats["partial"] = bool(responses)
         stats["error"] = "; ".join(f"{path}: {message}" for path, message in sorted(errors.items()))
     return stats
 
@@ -565,6 +567,12 @@ def visible_containers(
     return pinned + scrolling[start:start + space], f"Page {page + 1} of {pages}"
 
 
+def glances_notice(stats: dict) -> Optional[str]:
+    if not stats.get("error"):
+        return None
+    return "Some stats unavailable" if stats.get("partial") else "Glances unavailable"
+
+
 def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] = None) -> Image.Image:
     image = Image.new("L", (WIDTH, HEIGHT), color=WHITE)
     draw = ImageDraw.Draw(image)
@@ -621,8 +629,9 @@ def render(stats: dict, now: Optional[datetime] = None, weather: Optional[dict] 
 
     uptime = stats.get("uptime") or "--"
     draw_icon_label(image, draw, MARGIN, UPTIME_Y, "clock-3", f"Uptime: {uptime}", f_uptime, 17)
-    if stats.get("error"):
-        draw.text((WIDTH - MARGIN, UPTIME_Y + 20), "Glances unavailable", font=f_metric_detail, fill=DARK, anchor="ra")
+    notice = glances_notice(stats)
+    if notice:
+        draw.text((WIDTH - MARGIN, UPTIME_Y + 1), notice, font=f_metric_detail, fill=DARK, anchor="ra")
     draw_rule(draw, METRIC_RULE_Y)
 
     draw_icon_label(image, draw, MARGIN, DISK_TITLE_Y, "hard-drive", "DISK", f_section, 22, 9)
@@ -811,9 +820,10 @@ def render_landscape(
         if index:
             divider_x = int(margin + metric_width * index)
             draw.line([(divider_x, 118), (divider_x, 203)], fill=LIGHT, width=1)
-    if stats.get("error"):
-        draw.text((width - margin, 202), "Glances unavailable", font=f_metric_detail, fill=DARK, anchor="ra")
     draw.line([(margin, 220), (width - margin, 220)], fill=LIGHT, width=1)
+    notice = glances_notice(stats)
+    if notice:
+        draw.text((width - margin, 202), notice, font=f_metric_detail, fill=DARK, anchor="ra")
 
     left_x = margin
     left_width = 646
