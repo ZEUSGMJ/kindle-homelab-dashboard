@@ -65,6 +65,32 @@ curl http://192.0.2.20:61208/api/5/quicklook
 curl http://192.0.2.20:61208/api/5/containers
 ```
 
+#### Using the published image
+
+Each update to `main` that passes the tests is published as a `linux/amd64` image. To run the dashboard from an existing Compose file without cloning the repository, add this service:
+
+```yaml
+services:
+  kindle-dashboard:
+    image: ghcr.io/zeusgmj/kindle-homelab-dashboard:latest
+    restart: unless-stopped
+    ports:
+      - "8070:8070"
+    environment:
+      GLANCES_URL: http://192.0.2.20:61208/api/5
+      DISPLAY_TZ: America/Los_Angeles
+```
+
+Add any other [server settings](#configuration) under `environment`. To update to the latest version:
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+Images are also tagged with the full commit hash. Use one in place of `latest` to stay on a specific version or return to an earlier one.
+
+The Kindle extension is not part of the image. When its files change, copy them to the Kindle again.
+
 #### Container monitoring
 
 Glances requires access to the Docker socket to collect container information.
