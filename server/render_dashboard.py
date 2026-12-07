@@ -4,7 +4,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -23,7 +23,7 @@ def env_bool(name: str, default: bool = False) -> bool:
 
 
 DASHBOARD_TITLE = os.environ.get("DASHBOARD_TITLE", "HOMELAB").strip() or "HOMELAB"
-GLANCES_URL = os.environ.get("GLANCES_URL", "http://host.docker.internal:61208/api/4").rstrip("/")
+GLANCES_URL = os.environ.get("GLANCES_URL", "http://host.docker.internal:61208/api/5").rstrip("/")
 DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
 OUTPUT_DIR = os.environ.get("OUTPUT_DIR", os.path.join(_SERVER_DIR, "output"))
 DISPLAY_TZ_NAME = os.environ.get("DISPLAY_TZ", "UTC")
@@ -147,6 +147,20 @@ def glances_get(path: str) -> Any:
     return response.json()
 
 
+# Glances 4 returns bare lists and preformatted uptime. Both API versions are supported.
+def glances_items(payload: Any) -> list:
+    if isinstance(payload, dict):
+        payload = payload.get("data")
+    return payload or []
+
+
+def glances_uptime(payload: Any) -> Optional[str]:
+    if isinstance(payload, dict):
+        seconds = payload.get("seconds")
+        return None if seconds is None else str(timedelta(seconds=int(seconds)))
+    return payload
+
+
 def disk_label(mount_point: str) -> Optional[str]:
     normalized = (mount_point or "").rstrip("/") or "/"
     for label, configured_mount in DISK_CONFIG:
@@ -195,7 +209,7 @@ def collect_stats() -> dict:
 
     system = responses.get("/system") or {}
     stats["hostname"] = system.get("hr_name") or system.get("hostname")
-    stats["uptime"] = responses.get("/uptime")
+    stats["uptime"] = glances_uptime(responses.get("/uptime"))
 
     memory = responses.get("/mem") or {}
     stats["mem"] = memory.get("percent", stats["mem"])
@@ -203,7 +217,7 @@ def collect_stats() -> dict:
     stats["mem_total"] = memory.get("total")
 
     try:
-        sensors = responses.get("/sensors") or []
+        sensors = glances_items(responses.get("/sensors"))
         temperature = select_system_temperature(sensors)
         if temperature:
             stats["temperature"] = temperature.get("value")
@@ -213,7 +227,7 @@ def collect_stats() -> dict:
             print(f"[DEBUG] sensors failed: {exc}", flush=True)
 
     try:
-        filesystems = responses.get("/fs") or []
+        filesystems = glances_items(responses.get("/fs"))
         by_label: dict = {}
         for entry in filesystems:
             label = disk_label(entry.get("mnt_point", ""))
@@ -227,7 +241,7 @@ def collect_stats() -> dict:
             print(f"[DEBUG] filesystems failed: {exc}", flush=True)
 
     try:
-        containers = responses.get("/containers") or []
+        containers = glances_items(responses.get("/containers"))
         stats["containers"] = [
             {"name": item.get("name"), "status": item.get("status")}
             for item in containers

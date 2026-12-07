@@ -163,6 +163,13 @@ class WeatherTests(unittest.TestCase):
 
 
 class StatsTests(unittest.TestCase):
+    def setUp(self):
+        # The module loads a developer's .env, which can point at other mounts.
+        mounts = (("SYSTEM", "/"), ("MEDIA", "/mnt/media"))
+        patcher = mock.patch.object(dashboard, "DISK_CONFIG", mounts)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_collects_metrics_and_sorts_containers(self):
         responses = {
             "/quicklook": {"cpu": 6, "mem": 27, "swap": 12, "load": 1.4},
@@ -192,6 +199,43 @@ class StatsTests(unittest.TestCase):
             [dashboard.disk_label(item["mnt_point"]) for item in stats["disks"]],
             ["SYSTEM", "MEDIA"],
         )
+
+    def test_collects_metrics_from_api_v5(self):
+        responses = {
+            "/quicklook": {"cpu": 4.9, "mem": 39.6, "swap": 2.3, "load": 4.9, "_levels": {}},
+            "/system": {"hr_name": "Demo Linux host", "_levels": {}},
+            "/uptime": {"seconds": 73111, "_levels": {}},
+            "/mem": {"percent": 40.1, "used": 6 * 1024**3, "total": 16 * 1024**3, "_levels": {}},
+            "/sensors": {"data": [{"label": "Package id 0", "unit": "C", "value": 56}], "_levels": {}},
+            "/fs": {
+                "data": [
+                    {"mnt_point": "/", "percent": 15.8},
+                    {"mnt_point": "/mnt/media", "percent": 51.9},
+                ],
+                "_key": "mnt_point",
+            },
+            "/containers": {
+                "data": [
+                    {"name": "zeta", "status": "running"},
+                    {"name": "alpha", "status": "healthy"},
+                ],
+                "_key": "name",
+            },
+        }
+        with mock.patch("render_dashboard.glances_get", side_effect=lambda path: responses[path]):
+            stats = dashboard.collect_stats()
+
+        self.assertIsNone(stats["error"])
+        self.assertEqual(stats["uptime"], "20:18:31")
+        self.assertEqual(stats["temperature"], 56)
+        self.assertEqual([item["percent"] for item in stats["disks"]], [15.8, 51.9])
+        self.assertEqual([item["name"] for item in stats["containers"]], ["alpha", "zeta"])
+
+    def test_uptime_matches_across_api_versions(self):
+        self.assertEqual(dashboard.glances_uptime({"seconds": 886414}), "10 days, 6:13:34")
+        self.assertEqual(dashboard.glances_uptime("10 days, 6:13:34"), "10 days, 6:13:34")
+        self.assertIsNone(dashboard.glances_uptime({}))
+        self.assertIsNone(dashboard.glances_uptime(None))
 
     def test_partial_glances_failure_keeps_available_metrics(self):
         def fetch(path):
