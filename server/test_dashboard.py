@@ -1,3 +1,4 @@
+import http.client
 import io
 import threading
 import unittest
@@ -93,11 +94,9 @@ def render_fixture():
 class WeatherTests(unittest.TestCase):
     def setUp(self):
         reset_weather_cache()
-        self.weather_enabled = mock.patch.object(dashboard, "WEATHER_ENABLED", True)
-        self.weather_enabled.start()
-
-    def tearDown(self):
-        self.weather_enabled.stop()
+        patcher = mock.patch.object(dashboard, "WEATHER_ENABLED", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     @mock.patch("render_dashboard.requests.get")
     def test_weather_is_parsed_and_cached(self, get):
@@ -115,6 +114,7 @@ class WeatherTests(unittest.TestCase):
 
     @mock.patch("render_dashboard.requests.get", side_effect=RuntimeError("offline"))
     def test_failure_retains_last_good_weather(self, _get):
+        self.addCleanup(reset_weather_cache)
         dashboard._weather_cache.update(
             {
                 "data": {"location": "Example City", "temperature": 64, "weather_code": 0},
@@ -164,6 +164,13 @@ class WeatherTests(unittest.TestCase):
 
 
 class StatsTests(unittest.TestCase):
+    def setUp(self):
+        # The module loads a developer's .env, which can point at other mounts.
+        mounts = (("SYSTEM", "/"), ("MEDIA", "/mnt/media"))
+        patcher = mock.patch.object(dashboard, "DISK_CONFIG", mounts)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_collects_metrics_and_sorts_containers(self):
         responses = {
             "/quicklook": {"cpu": 6, "mem": 27, "swap": 12, "load": 1.4},
@@ -194,6 +201,43 @@ class StatsTests(unittest.TestCase):
             ["SYSTEM", "MEDIA"],
         )
 
+    def test_collects_metrics_from_api_v5(self):
+        responses = {
+            "/quicklook": {"cpu": 4.9, "mem": 39.6, "swap": 2.3, "load": 4.9, "_levels": {}},
+            "/system": {"hr_name": "Demo Linux host", "_levels": {}},
+            "/uptime": {"seconds": 73111, "_levels": {}},
+            "/mem": {"percent": 40.1, "used": 6 * 1024**3, "total": 16 * 1024**3, "_levels": {}},
+            "/sensors": {"data": [{"label": "Package id 0", "unit": "C", "value": 56}], "_levels": {}},
+            "/fs": {
+                "data": [
+                    {"mnt_point": "/", "percent": 15.8},
+                    {"mnt_point": "/mnt/media", "percent": 51.9},
+                ],
+                "_key": "mnt_point",
+            },
+            "/containers": {
+                "data": [
+                    {"name": "zeta", "status": "running"},
+                    {"name": "alpha", "status": "healthy"},
+                ],
+                "_key": "name",
+            },
+        }
+        with mock.patch("render_dashboard.glances_get", side_effect=lambda path: responses[path]):
+            stats = dashboard.collect_stats()
+
+        self.assertIsNone(stats["error"])
+        self.assertEqual(stats["uptime"], "20:18:31")
+        self.assertEqual(stats["temperature"], 56)
+        self.assertEqual([item["percent"] for item in stats["disks"]], [15.8, 51.9])
+        self.assertEqual([item["name"] for item in stats["containers"]], ["alpha", "zeta"])
+
+    def test_uptime_matches_across_api_versions(self):
+        self.assertEqual(dashboard.glances_uptime({"seconds": 886414}), "10 days, 6:13:34")
+        self.assertEqual(dashboard.glances_uptime("10 days, 6:13:34"), "10 days, 6:13:34")
+        self.assertIsNone(dashboard.glances_uptime({}))
+        self.assertIsNone(dashboard.glances_uptime(None))
+
     def test_partial_glances_failure_keeps_available_metrics(self):
         def fetch(path):
             if path == "/quicklook":
@@ -205,6 +249,14 @@ class StatsTests(unittest.TestCase):
 
         self.assertEqual(stats["cpu"], 8)
         self.assertIn("unavailable", stats["error"])
+        self.assertEqual(dashboard.glances_notice(stats), "Some stats unavailable")
+
+    def test_notice_when_every_glances_request_fails(self):
+        with mock.patch("render_dashboard.glances_get", side_effect=RuntimeError("refused")):
+            stats = dashboard.collect_stats()
+
+        self.assertEqual(dashboard.glances_notice(stats), "Glances unavailable")
+        self.assertIsNone(dashboard.glances_notice({"error": None}))
 
     def test_mounts_sharing_a_device_both_match(self):
         def fetch(path):
@@ -233,6 +285,44 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(dashboard.format_temperature(56, "C"), "56\N{DEGREE SIGN}C")
 
 
+class ContainerPageTests(unittest.TestCase):
+    def pages(self, total, minutes, down=()):
+        containers = [
+            {"name": str(index), "status": "exited" if index in down else "running"}
+            for index in range(total)
+        ]
+        result = []
+        for minute in range(minutes):
+            now = datetime.fromtimestamp(minute * 60, ZoneInfo("UTC"))
+            visible, label = dashboard.visible_containers(containers, 3, 9, now)
+            result.append(([item["name"] for item in visible], label))
+        return result
+
+    def test_single_page_has_no_label_and_lists_stopped_first(self):
+        for names, label in self.pages(27, 2, down={20}):
+            self.assertIsNone(label)
+            self.assertEqual(len(names), 27)
+            self.assertEqual(names[:2], ["20", "0"])
+
+    def test_overflow_scrolls_by_whole_rows_each_minute(self):
+        pages = self.pages(32, 3)
+        self.assertEqual([label for _, label in pages], ["Page 1 of 2", "Page 2 of 2", "Page 1 of 2"])
+        self.assertEqual([names[0] for names, _ in pages], ["0", "6", "0"])
+
+    def test_stopped_containers_stay_on_every_page(self):
+        for names, _ in self.pages(70, 6, down={5, 60}):
+            self.assertEqual(names[:2], ["5", "60"])
+
+    def test_every_container_appears_in_one_cycle(self):
+        for total in range(28, 100):
+            for down_count in (0, 1, 4, 24, 25, total):
+                down = set(range(min(down_count, total)))
+                page_count = int(self.pages(total, 1, down)[0][1].split()[-1])
+                pages = self.pages(total, page_count, down)
+                self.assertTrue(all(len(names) <= 27 for names, _ in pages))
+                self.assertEqual(len({name for names, _ in pages for name in names}), total)
+
+
 class RenderTests(unittest.TestCase):
     def test_all_orientations_are_grayscale_and_correctly_sized(self):
         stats, weather, now = render_fixture()
@@ -244,6 +334,20 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((landscape.size, landscape.mode), ((1024, 758), "L"))
         self.assertEqual((kindle.size, kindle.mode), ((758, 1024), "L"))
         self.assertEqual(kindle, landscape.rotate(-90, expand=True))
+
+    def test_battery_renders_at_every_level_in_all_layouts(self):
+        stats, weather, now = render_fixture()
+        for render in (dashboard.render, dashboard.render_landscape):
+            without_battery = render(stats, now, weather).tobytes()
+            frames = {
+                render(stats, now, weather, level, charging).tobytes()
+                for level in (0, 50, 100)
+                for charging in (False, True)
+            }
+            self.assertEqual(len(frames), 6)
+            self.assertNotIn(without_battery, frames)
+        for orientation in ("portrait", "landscape-kindle"):
+            dashboard.render_offline_strip(orientation, "14:09", 0, True)
 
     def test_render_survives_null_weather_code(self):
         stats, weather, now = render_fixture()
@@ -259,6 +363,20 @@ class RenderTests(unittest.TestCase):
         self.assertIn("758 x 1024", portrait)
         self.assertIn("/dash-landscape.png?preview=", landscape)
         self.assertIn("1024 x 758", landscape)
+
+    def test_icons_are_vendored_and_resolve(self):
+        self.assertGreater(dashboard.icon_count(), 0, f"no icons found in {dashboard.ICON_DIR}")
+        self.assertIsNotNone(dashboard._icon_mask("cpu", 16), f"icon 'cpu' failed to load from {dashboard.ICON_DIR}")
+
+    def test_dejavu_font_is_used_when_available(self):
+        regular = dashboard.font(16)
+        fallback = dashboard.ImageFont.load_default(size=16)
+        if regular.getname() == fallback.getname():
+            self.skipTest("DejaVu fonts not available on this machine (run scripts/sync_dev_assets.py)")
+
+        bold = dashboard.font(16, bold=True)
+        self.assertEqual(regular.getname()[0], "DejaVu Sans")
+        self.assertNotEqual(regular.getname(), bold.getname())
 
 
 class HttpTests(unittest.TestCase):
@@ -296,7 +414,7 @@ class HttpTests(unittest.TestCase):
             "landscape-kindle": dashboard.render_landscape_for_kindle(stats, now, weather),
         }
 
-        def fake_render(orientation):
+        def fake_render(orientation, battery=None, charging=False):
             output = io.BytesIO()
             images[orientation].save(output, "PNG")
             return output.getvalue(), now
@@ -320,6 +438,28 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(response.headers["Content-Type"], "image/png")
                 self.assertEqual(response.read(), b"")
         render.assert_not_called()
+
+    def test_client_disconnect_is_not_a_render_failure(self):
+        rendered = (b"png", datetime.now(ZoneInfo("UTC")))
+        with (
+            mock.patch("serve_dashboard.render_for_request", return_value=rendered),
+            mock.patch("serve_dashboard.render_offline_strip_png", return_value=b"png"),
+            mock.patch.object(self.httpd, "handle_error") as handle_error,
+        ):
+            for path in ("/dash.png", "/offline-strip.png"):
+                with mock.patch.object(
+                    server.DashboardHandler, "_send_bytes", side_effect=ConnectionAbortedError
+                ) as send:
+                    with self.assertRaises(http.client.RemoteDisconnected):
+                        self.fetch(path)
+                send.assert_called_once()
+        handle_error.assert_not_called()
+
+    def test_render_failure_returns_503(self):
+        with mock.patch("serve_dashboard.render_for_request", side_effect=RuntimeError("broken")):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.fetch("/dash.png")
+        self.assertEqual(error.exception.code, 503)
 
     def test_unknown_route_is_404(self):
         with self.assertRaises(urllib.error.HTTPError) as error:

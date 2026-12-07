@@ -1,0 +1,9 @@
+services:
+  dashboard:
+    read_only: false
+    restart: "no"
+    environment:
+      DEBUG: "true"
+    volumes:
+      - ./server:/app
+    tmpfs: !reset []

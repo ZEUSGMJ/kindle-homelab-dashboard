@@ -1,0 +1,3 @@
+# The Kindle's shell can't run scripts with Windows line endings.
+*.sh text eol=lf
+*.sh.example text eol=lf
